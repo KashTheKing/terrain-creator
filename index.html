@@ -8,25 +8,94 @@
   <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
-  <div id="app">
-    <header class="topbar">
-      <div class="brand">
-        <img class="brand-icon" src="./icons/Terrain.png" alt="" width="16" height="16" />
-        <span>Terrain Creator</span>
+  <!-- START SCREEN / PROJECT LAUNCHER -->
+  <div id="launcher" class="launcher">
+    <div class="launcher-shell">
+      <div class="launcher-head">
+        <div class="brand-lg">
+          <img src="./icons/Terrain.png" alt="" width="22" height="22" />
+          <h1>Roblox Terrain Creator</h1>
+        </div>
+        <button id="btn-launcher-close" type="button" class="hidden">Back to Editor</button>
       </div>
+
+      <div class="launcher-grid">
+        <section class="launcher-card">
+          <h2>New Terrain Project</h2>
+
+          <label class="field-col">
+            <span>Project Name</span>
+            <input id="inp-new-name" type="text" value="My Roblox Terrain" maxlength="48" />
+          </label>
+
+          <label class="field-col">
+            <span>Terrain Size (Roblox Studs)</span>
+            <select id="sel-new-size">
+              <option value="64,32,64">Medium (256 x 128 x 256 studs)</option>
+              <option value="128,40,128" selected>Large (512 x 160 x 512 studs)</option>
+              <option value="192,48,192">Huge (768 x 192 x 768 studs)</option>
+              <option value="256,48,256">Massive (1024 x 192 x 1024 studs)</option>
+            </select>
+          </label>
+
+          <label class="field-col">
+            <span>Starting Terrain Preset</span>
+            <select id="sel-new-preset">
+              <option value="hills" selected>Rolling Hills</option>
+              <option value="islands">Islands Archipelago</option>
+              <option value="volcano">Volcano</option>
+              <option value="volcano_island">Island with Volcano</option>
+              <option value="rocky_mountains">Rocky Mountains</option>
+              <option value="flat_plains">Flat Grassy Plains</option>
+              <option value="canyon">Canyon</option>
+              <option value="clear">Empty Canvas</option>
+            </select>
+          </label>
+
+          <label class="check-row">
+            <input id="chk-new-ocean" type="checkbox" checked />
+            <span>Ocean enabled by default</span>
+          </label>
+
+          <button id="btn-create-project" type="button" class="primary launcher-cta">
+            <img src="./icons/Terrain.png" alt="" width="15" height="15" />
+            <span>Create Terrain</span>
+          </button>
+        </section>
+
+        <section class="launcher-card">
+          <h2>Recent Projects</h2>
+          <div id="recent-list" class="recent-list">
+            <p class="empty-msg">No saved projects yet. Create a new terrain project to get started.</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN EDITOR APP -->
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <button id="btn-projects" type="button" title="Open or create terrain projects">
+        <img src="./icons/Folder.png" alt="" width="14" height="14" />
+        <span id="project-name-label">My Roblox Terrain</span>
+      </button>
 
       <span class="sep"></span>
 
       <div class="top-group">
-        <label class="inline-field" title="Voxel terrain size in Roblox studs">
+        <label class="inline-field" title="Resize terrain anytime while keeping your sculpted work">
           <span>Size</span>
           <select id="sel-terrain-size">
-            <option value="64,32,64">Medium (256 studs)</option>
-            <option value="128,40,128" selected>Large (512 studs)</option>
-            <option value="192,48,192">Huge (768 studs)</option>
+            <option value="64,32,64">Medium (256)</option>
+            <option value="128,40,128" selected>Large (512)</option>
+            <option value="192,48,192">Huge (768)</option>
+            <option value="256,48,256">Massive (1024)</option>
           </select>
         </label>
-        <button id="btn-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+        <button id="btn-save-project" type="button" title="Save project to browser storage">Save</button>
+        <button id="btn-undo" type="button" title="Incremental Undo (Ctrl+Z) | Full Stroke Undo (Ctrl+Shift+Z)">Undo</button>
+        <button id="btn-undo-stroke" type="button" title="Undo entire last brush stroke (Ctrl+Shift+Z)">Undo Stroke</button>
         <button id="btn-redo" type="button" title="Redo (Ctrl+Y)">Redo</button>
       </div>
 
@@ -52,7 +121,7 @@
       <div class="top-group">
         <span id="status-dims" class="status-pill">512 x 160 x 512 studs</span>
         <button id="btn-export" type="button" class="primary" title="Export terrain (Ctrl+S)">
-          <img src="./icons/Folder.png" alt="" width="14" height="14" />
+          <img src="./icons/Terrain.png" alt="" width="14" height="14" />
           <span>Export</span>
           <kbd>Ctrl+S</kbd>
         </button>
@@ -83,7 +152,7 @@
         <!-- SCULPT TAB -->
         <section class="tab-pane active" id="tab-sculpt">
           <div class="section">
-            <div class="section-head">Brush</div>
+            <div class="section-head">Brushes</div>
             <div class="tool-grid" id="brush-grid">
               <button type="button" class="tool-btn active" data-tool="add">
                 <img src="./icons/Terrain.png" alt="" width="14" height="14" />
@@ -101,6 +170,14 @@
                 <img src="./icons/WedgePart.png" alt="" width="14" height="14" />
                 <span>Chisel</span>
               </button>
+              <button type="button" class="tool-btn" data-tool="erode">
+                <img src="./icons/Terrain.png" alt="" width="14" height="14" />
+                <span>Erode</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="grow">
+                <img src="./icons/Sparkles.png" alt="" width="14" height="14" />
+                <span>Grow</span>
+              </button>
               <button type="button" class="tool-btn" data-tool="smooth">
                 <img src="./icons/Sparkles.png" alt="" width="14" height="14" />
                 <span>Smooth</span>
@@ -108,6 +185,18 @@
               <button type="button" class="tool-btn" data-tool="flatten">
                 <img src="./icons/Workspace.png" alt="" width="14" height="14" />
                 <span>Flatten</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="noise">
+                <img src="./icons/Terrain.png" alt="" width="14" height="14" />
+                <span>Noise</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="terrace">
+                <img src="./icons/Part.png" alt="" width="14" height="14" />
+                <span>Terrace</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="ramp">
+                <img src="./icons/WedgePart.png" alt="" width="14" height="14" />
+                <span>Ramp</span>
               </button>
               <button type="button" class="tool-btn" data-tool="paint">
                 <img src="./icons/Decal.png" alt="" width="14" height="14" />
@@ -118,13 +207,31 @@
                 <span>Grass</span>
               </button>
             </div>
+            <p class="hint-text hidden" id="ramp-hint">Drag from start point to end point on the terrain to sculpt a ramp.</p>
           </div>
 
           <div class="section">
-            <div class="section-head">Settings</div>
+            <div class="section-head">Brush Tip</div>
+            <div class="tip-grid" id="brush-shape-group">
+              <button type="button" class="seg-btn active" data-bshape="sphere">Sphere</button>
+              <button type="button" class="seg-btn" data-bshape="cube">Cube</button>
+              <button type="button" class="seg-btn" data-bshape="cylinder">Cylinder</button>
+              <button type="button" class="seg-btn" data-bshape="cone">Cone</button>
+              <button type="button" class="seg-btn" data-bshape="pyramid">Pyramid</button>
+              <button type="button" class="seg-btn" data-bshape="custom">Custom OBJ</button>
+            </div>
+            <div class="custom-tip-row hidden" id="custom-tip-row">
+              <button id="btn-import-tip" type="button" class="primary">Import OBJ Tip</button>
+              <span id="custom-tip-name" class="hint-text">No mesh loaded</span>
+              <input id="inp-custom-tip-file" type="file" accept=".obj" hidden />
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Brush Controls</div>
             <label class="slider-row">
               <span>Size</span>
-              <input id="inp-brush-size" type="range" min="6" max="80" step="2" value="20" />
+              <input id="inp-brush-size" type="range" min="6" max="96" step="2" value="20" />
               <output id="out-brush-size">20</output>
             </label>
             <label class="slider-row">
@@ -132,13 +239,33 @@
               <input id="inp-brush-strength" type="range" min="0.1" max="1" step="0.05" value="0.65" />
               <output id="out-brush-strength">65%</output>
             </label>
+            <label class="slider-row">
+              <span>Height</span>
+              <input id="inp-brush-hscale" type="range" min="0.25" max="2.5" step="0.05" value="1" />
+              <output id="out-brush-hscale">1.00x</output>
+            </label>
+            <label class="slider-row">
+              <span>Rotate</span>
+              <input id="inp-brush-rot" type="range" min="0" max="360" step="15" value="0" />
+              <output id="out-brush-rot">0 deg</output>
+            </label>
             <div class="seg-row">
-              <span class="seg-label">Tip</span>
-              <div class="seg-group" id="brush-shape-group">
-                <button type="button" class="seg-btn active" data-bshape="sphere">Sphere</button>
-                <button type="button" class="seg-btn" data-bshape="cube">Cube</button>
-                <button type="button" class="seg-btn" data-bshape="cylinder">Cylinder</button>
+              <span class="seg-label">Falloff</span>
+              <div class="seg-group" id="falloff-group">
+                <button type="button" class="seg-btn" data-falloff="hard">Hard</button>
+                <button type="button" class="seg-btn active" data-falloff="smooth">Smooth</button>
+                <button type="button" class="seg-btn" data-falloff="soft">Soft</button>
               </div>
+            </div>
+            <div class="check-pair">
+              <label class="check-row" title="Keep sculpting on the clicked elevation plane">
+                <input id="chk-plane-lock" type="checkbox" />
+                <span>Plane Lock</span>
+              </label>
+              <label class="check-row" title="Automatically paint Rock on cliffs and Snow at high altitude">
+                <input id="chk-auto-mat" type="checkbox" />
+                <span>Auto Material</span>
+              </label>
             </div>
           </div>
 
@@ -282,25 +409,74 @@
           </div>
 
           <div class="section">
-            <div class="section-head">Generate Terrain</div>
+            <div class="section-head">Quick Presets</div>
             <div class="preset-grid" id="preset-grid">
               <button type="button" data-preset="hills">Rolling Hills</button>
-              <button type="button" data-preset="mountains">Mountain Range</button>
-              <button type="button" data-preset="island">Island</button>
+              <button type="button" data-preset="islands">Islands</button>
+              <button type="button" data-preset="volcano">Volcano</button>
+              <button type="button" data-preset="volcano_island">Volcano Island</button>
+              <button type="button" data-preset="rocky_mountains">Rocky Mtns</button>
+              <button type="button" data-preset="flat_plains">Grassy Plains</button>
               <button type="button" data-preset="canyon">Canyon</button>
-              <button type="button" data-preset="flat">Flat Base</button>
               <button type="button" class="danger-btn" data-preset="clear">Clear All</button>
             </div>
           </div>
         </section>
 
-        <!-- WORLD TAB -->
+        <!-- WORLD & PROCEDURAL GENERATOR TAB -->
         <section class="tab-pane" id="tab-world">
+          <div class="section">
+            <div class="section-head">Procedural Generator</div>
+            <label class="field-row">
+              <span>Biome</span>
+              <select id="sel-proc-biome">
+                <option value="hills">Rolling Hills</option>
+                <option value="islands">Islands</option>
+                <option value="volcano">Volcano</option>
+                <option value="volcano_island">Island with Volcano</option>
+                <option value="rocky_mountains">Rocky Mountains</option>
+                <option value="flat_plains">Flat Grassy Plains</option>
+                <option value="canyon">Canyon</option>
+              </select>
+            </label>
+            <div class="seed-row">
+              <label class="field-row">
+                <span>Seed</span>
+                <input id="inp-proc-seed" type="number" value="42" min="1" max="99999" />
+              </label>
+              <button id="btn-proc-reroll" type="button">Re-roll</button>
+            </div>
+            <label class="slider-row">
+              <span>Height</span>
+              <input id="inp-proc-elev" type="range" min="0.2" max="1.8" step="0.05" value="1" />
+              <output id="out-proc-elev">1.00</output>
+            </label>
+            <label class="slider-row">
+              <span>Rough</span>
+              <input id="inp-proc-rough" type="range" min="0.4" max="2.2" step="0.1" value="1" />
+              <output id="out-proc-rough">1.0</output>
+            </label>
+            <label class="slider-row">
+              <span>Detail</span>
+              <input id="inp-proc-octaves" type="range" min="2" max="6" step="1" value="4" />
+              <output id="out-proc-octaves">4</output>
+            </label>
+            <label class="check-row">
+              <input id="chk-proc-ocean" type="checkbox" checked />
+              <span>Include Ocean</span>
+            </label>
+            <div class="btn-row">
+              <button id="btn-proc-unloaded" type="button" class="primary" title="Generate only unloaded or unedited chunks around your sculpt">Generate Unloaded</button>
+              <button id="btn-proc-clear" type="button" title="Clear procedurally generated chunks while keeping your sculpted work">Clear Generated</button>
+            </div>
+            <button id="btn-proc-full" type="button">Generate Full Map</button>
+          </div>
+
           <div class="section">
             <div class="section-head">Roblox Water</div>
             <label class="slider-row">
               <span>Level</span>
-              <input id="inp-water-level" type="range" min="4" max="100" step="4" value="32" />
+              <input id="inp-water-level" type="range" min="4" max="120" step="4" value="32" />
               <output id="out-water-level">32</output>
             </label>
             <div class="btn-row">
@@ -350,7 +526,7 @@
       <main class="viewport-wrap">
         <div id="viewport"></div>
         <div class="hud-bottom-left" id="hud-hint">
-          LMB Sculpt &middot; RMB Orbit &middot; WASD Fly &middot; Scroll Zoom &middot; [ ] Brush Size &middot; Ctrl+S Export
+          LMB Sculpt &middot; RMB Orbit &middot; WASD Fly &middot; Ctrl+Z Step Undo &middot; Ctrl+Shift+Z Full Stroke Undo &middot; Ctrl+S Export
         </div>
         <div id="toast" class="toast hidden"></div>
       </main>

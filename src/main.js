@@ -11,14 +11,26 @@ import {
   exportRegionOBJ,
 } from './exporters.js';
 import { createTerrainBridge } from './bridge.js';
+import { listProjects, saveProject, loadProject, deleteProject } from './projects.js';
+import { parseObjToBrushTip } from './customMeshTip.js';
 
 // ---------- App State ----------
 const state = {
-  tab: 'sculpt',           // 'sculpt' | 'shapes' | 'world'
-  tool: 'add',             // 'add' | 'subtract' | 'cave' | 'chisel' | 'smooth' | 'flatten' | 'paint' | 'grass'
+  projectId: null,
+  projectName: 'My Roblox Terrain',
+  editorReady: false,
+
+  tab: 'sculpt',           // 'sculpt' | 'select' | 'shapes' | 'world'
+  tool: 'add',             // 'add' | 'subtract' | 'cave' | 'chisel' | 'erode' | 'grow' | 'smooth' | 'flatten' | 'noise' | 'terrace' | 'ramp' | 'paint' | 'grass'
   brushSize: 20,
   brushStrength: 0.65,
-  brushShape: 'sphere',    // 'sphere' | 'cube' | 'cylinder'
+  brushShape: 'sphere',    // 'sphere' | 'cube' | 'cylinder' | 'cone' | 'pyramid' | 'custom'
+  brushHeightScale: 1.0,
+  brushRotDeg: 0,
+  brushFalloff: 'smooth',  // 'hard' | 'smooth' | 'soft'
+  planeLock: false,
+  autoMaterial: false,
+  customTip: null,         // { name, res, mask, previewGeometry }
   materialId: 1,           // Grass
   patchGrassLength: 0.9,
   grassErase: false,
@@ -28,6 +40,13 @@ const state = {
   shapeSize: 48,
   shapeHeight: 44,
   shapeRotDeg: 0,
+
+  procBiome: 'hills',
+  procSeed: 42,
+  procElev: 1.0,
+  procRough: 1.0,
+  procOctaves: 4,
+  procOcean: true,
 
   waterLevel: 32,
   grassEnabled: true,
@@ -42,9 +61,9 @@ const state = {
 
 // ---------- Three.js Scene Setup ----------
 const viewport = document.getElementById('viewport');
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -53,9 +72,9 @@ viewport.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#8ec2f0');
-scene.fog = new THREE.FogExp2('#8ec2f0', 0.00105);
+scene.fog = new THREE.FogExp2('#8ec2f0', 0.00095);
 
-const camera = new THREE.PerspectiveCamera(50, viewport.clientWidth / viewport.clientHeight, 1, 2400);
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 1, 2800);
 
 // Lighting
 const hemiLight = new THREE.HemisphereLight('#cde4ff', '#4b453c', 0.85);
@@ -66,8 +85,8 @@ sunLight.position.set(160, 230, 110);
 sunLight.castShadow = true;
 sunLight.shadow.mapSize.set(2048, 2048);
 sunLight.shadow.camera.near = 20;
-sunLight.shadow.camera.far = 900;
-const dShadow = 300;
+sunLight.shadow.camera.far = 1000;
+const dShadow = 340;
 sunLight.shadow.camera.left = -dShadow;
 sunLight.shadow.camera.right = dShadow;
 sunLight.shadow.camera.top = dShadow;
@@ -75,7 +94,6 @@ sunLight.shadow.camera.bottom = -dShadow;
 sunLight.shadow.bias = -0.0005;
 scene.add(sunLight);
 
-// Subtle bounds grid floor (helps orient when terrain is empty or sculpted)
 let boundsGrid = null;
 function rebuildBoundsGrid(dims) {
   if (boundsGrid) {
@@ -90,19 +108,19 @@ function rebuildBoundsGrid(dims) {
   scene.add(boundsGrid);
 }
 
-// Invisible fallback plane for raycasting when sculpting on empty terrain
 const fallbackPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -16);
 
-// ---------- Materials, Terrain, Water, Grass, Kash ----------
+// ---------- Toast ----------
 const toastEl = document.getElementById('toast');
 let toastTimer = null;
-function showToast(msg, ms = 2000) {
+function showToast(msg, ms = 2200) {
   toastEl.textContent = msg;
   toastEl.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.add('hidden'), ms);
 }
 
+// ---------- Terrain, Water, Grass, Kash ----------
 const pbr = createTerrainPBRMaterial();
 const waterMat = createRobloxWaterMaterial();
 const terrain = new VoxelTerrain(scene, pbr.material, waterMat.material, 128, 40, 128);
@@ -114,43 +132,22 @@ terrain.onGrassDirty = () => {
   kash.snapToTerrain(terrain);
 };
 
-terrain.generatePreset('hills', 42);
-rebuildBoundsGrid(terrain.getWorldDimensions());
-
 // ---------- Lighting Presets ----------
 const LIGHT_PRESETS = {
   day: {
-    sky: '#8ec2f0',
-    fog: '#9ec8ed',
-    fogDensity: 0.00095,
-    sunColor: '#fff6e5',
-    sunIntensity: 2.0,
-    sunPos: [160, 230, 110],
-    hemiSky: '#cde4ff',
-    hemiGround: '#4b453c',
-    hemiIntensity: 0.85,
+    sky: '#8ec2f0', fog: '#9ec8ed', fogDensity: 0.00095,
+    sunColor: '#fff6e5', sunIntensity: 2.0, sunPos: [160, 230, 110],
+    hemiSky: '#cde4ff', hemiGround: '#4b453c', hemiIntensity: 0.85,
   },
   sunset: {
-    sky: '#d97a54',
-    fog: '#c96f55',
-    fogDensity: 0.00125,
-    sunColor: '#ffb36b',
-    sunIntensity: 2.2,
-    sunPos: [260, 75, -120],
-    hemiSky: '#ffc49b',
-    hemiGround: '#3d2a33',
-    hemiIntensity: 0.72,
+    sky: '#d97a54', fog: '#c96f55', fogDensity: 0.00125,
+    sunColor: '#ffb36b', sunIntensity: 2.2, sunPos: [260, 75, -120],
+    hemiSky: '#ffc49b', hemiGround: '#3d2a33', hemiIntensity: 0.72,
   },
   overcast: {
-    sky: '#8c99a8',
-    fog: '#8c99a8',
-    fogDensity: 0.0014,
-    sunColor: '#dfe7f2',
-    sunIntensity: 1.15,
-    sunPos: [80, 260, 80],
-    hemiSky: '#c6d1de',
-    hemiGround: '#45484f',
-    hemiIntensity: 1.05,
+    sky: '#8c99a8', fog: '#8c99a8', fogDensity: 0.0014,
+    sunColor: '#dfe7f2', sunIntensity: 1.15, sunPos: [80, 260, 80],
+    hemiSky: '#c6d1de', hemiGround: '#45484f', hemiIntensity: 1.05,
   },
 };
 
@@ -173,7 +170,7 @@ function applyLighting(name) {
   grassSystem.uniforms.uSunDir.value.copy(sunDir);
 }
 
-// ---------- 3D Cursor & Shape Preview Gizmo ----------
+// ---------- 3D Brush / Shape Cursor & Ramp Line ----------
 const cursorGroup = new THREE.Group();
 scene.add(cursorGroup);
 
@@ -195,6 +192,20 @@ const cursorRingMat = new THREE.MeshBasicMaterial({
 const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.0, 36), cursorRingMat);
 ringMesh.rotation.x = -Math.PI / 2;
 cursorGroup.add(ringMesh);
+
+const rampLineMat = new THREE.LineBasicMaterial({ color: '#335fff' });
+let rampLine = null;
+function updateRampLine(a, b) {
+  if (rampLine) {
+    scene.remove(rampLine);
+    rampLine.geometry.dispose();
+    rampLine = null;
+  }
+  if (!a || !b) return;
+  const geom = new THREE.BufferGeometry().setFromPoints([a, b]);
+  rampLine = new THREE.Line(geom, rampLineMat);
+  scene.add(rampLine);
+}
 
 let previewMesh = null;
 function rebuildPreviewGeometry() {
@@ -232,14 +243,24 @@ function rebuildPreviewGeometry() {
     ringMesh.visible = false;
   } else {
     const r = state.brushSize;
+    const ry = r * state.brushHeightScale;
     if (state.brushShape === 'cube') {
-      geom = new THREE.BoxGeometry(r * 2, r * 2, r * 2);
+      geom = new THREE.BoxGeometry(r * 2, ry * 2, r * 2);
     } else if (state.brushShape === 'cylinder') {
-      geom = new THREE.CylinderGeometry(r, r, r * 2.2, 20);
+      geom = new THREE.CylinderGeometry(r, r, ry * 2.2, 20);
+    } else if (state.brushShape === 'cone') {
+      geom = new THREE.ConeGeometry(r, ry * 2, 18);
+    } else if (state.brushShape === 'pyramid') {
+      geom = new THREE.ConeGeometry(r * 1.15, ry * 2, 4);
+      geom.rotateY(Math.PI / 4);
+    } else if (state.brushShape === 'custom' && state.customTip) {
+      geom = state.customTip.previewGeometry.clone();
+      geom.scale(r, ry, r);
     } else {
       geom = new THREE.SphereGeometry(r, 16, 12);
+      geom.scale(1, state.brushHeightScale, 1);
     }
-    const isCarve = state.tool === 'subtract' || state.tool === 'cave' || state.tool === 'chisel';
+    const isCarve = state.tool === 'subtract' || state.tool === 'cave' || state.tool === 'chisel' || state.tool === 'erode';
     cursorWireMat.color.set(isCarve ? '#f74b52' : state.tool === 'grass' ? '#00b06f' : '#335fff');
     ringMesh.visible = true;
     ringMesh.scale.set(r, r, 1);
@@ -251,7 +272,7 @@ function rebuildPreviewGeometry() {
 rebuildPreviewGeometry();
 cursorGroup.visible = false;
 
-// ---------- Roblox Studio Style Orbit + Fly Camera ----------
+// ---------- Camera ----------
 const camState = {
   target: new THREE.Vector3(0, 36, 0),
   yaw: 0.72,
@@ -279,11 +300,22 @@ function updateCameraTransform() {
 }
 updateCameraTransform();
 
+function resizeViewport() {
+  const w = viewport.clientWidth || window.innerWidth;
+  const h = viewport.clientHeight || window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+}
+
 // ---------- Raycasting & Sculpting Interaction ----------
 const raycaster = new THREE.Raycaster();
 const pointerNDC = new THREE.Vector2();
 let isSculpting = false;
+let activeStrokeId = null;
+let strokeDabCount = 0;
 let flattenPlaneY = 0;
+let rampStartPt = null;
 let lastHitPoint = null;
 let lastHitNormal = new THREE.Vector3(0, 1, 0);
 let lastSculptTime = 0;
@@ -305,7 +337,6 @@ function raycastTerrain(clientX, clientY) {
     }
   }
 
-  // Fallback to horizontal plane so user can build on cleared terrain
   const pt = new THREE.Vector3();
   if (raycaster.ray.intersectPlane(fallbackPlane, pt)) {
     const dims = terrain.getWorldDimensions();
@@ -335,7 +366,7 @@ function updateCursorAt(clientX, clientY) {
   if (state.tab === 'shapes') {
     cursorGroup.rotation.set(0, (state.shapeRotDeg * Math.PI) / 180, 0);
   } else {
-    cursorGroup.rotation.set(0, 0, 0);
+    cursorGroup.rotation.set(0, (state.brushRotDeg * Math.PI) / 180, 0);
   }
   return hit;
 }
@@ -349,6 +380,12 @@ function doSculptStep(hit) {
     radius: state.brushSize,
     strength: state.brushStrength,
     shape: state.brushShape,
+    falloffType: state.brushFalloff,
+    heightScale: state.brushHeightScale,
+    rotationY: (state.brushRotDeg * Math.PI) / 180,
+    planeLock: state.planeLock,
+    autoMaterial: state.autoMaterial,
+    customTip: state.customTip,
     materialId: state.materialId,
     flattenY: flattenPlaneY,
     grassLength: state.patchGrassLength,
@@ -546,6 +583,7 @@ document.getElementById('btn-sel-obj').addEventListener('click', () => {
   showToast('Exported selected region OBJ + MTL');
 });
 
+// ---------- Pointer Events ----------
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
 renderer.domElement.addEventListener('pointerdown', async (e) => {
@@ -568,7 +606,6 @@ renderer.domElement.addEventListener('pointerdown', async (e) => {
   const hit = updateCursorAt(e.clientX, e.clientY);
   if (!hit) return;
 
-  // Place KashTheKing mode
   if (state.placingKash) {
     await kash.showAt(hit.point.x, hit.point.y, hit.point.z);
     state.placingKash = false;
@@ -577,15 +614,16 @@ renderer.domElement.addEventListener('pointerdown', async (e) => {
     return;
   }
 
-  // Select 3D Region drag start
   if (state.tab === 'select') {
     isSelectingBox = true;
     selStartPt = hit.point.clone();
-    updateSelectionBoxVisual([hit.point.x - 4, 4, hit.point.z - 4], [hit.point.x + 4, terrain.getWorldDimensions().height - 4, hit.point.z + 4]);
+    updateSelectionBoxVisual(
+      [hit.point.x - 4, 4, hit.point.z - 4],
+      [hit.point.x + 4, terrain.getWorldDimensions().height - 4, hit.point.z + 4]
+    );
     return;
   }
 
-  // Stamp custom shape mode
   if (state.tab === 'shapes') {
     terrain.stampShape({
       shape: state.shape,
@@ -600,12 +638,20 @@ renderer.domElement.addEventListener('pointerdown', async (e) => {
     return;
   }
 
-  // Sculpt brush stroke
-  terrain.pushUndo();
-  flattenPlaneY = hit.point.y;
-  isSculpting = true;
-  lastSculptTime = performance.now();
-  doSculptStep(hit);
+  if (state.tab === 'sculpt' && state.tool === 'ramp') {
+    rampStartPt = hit.point.clone();
+    updateRampLine(rampStartPt, rampStartPt);
+    return;
+  }
+
+  if (state.tab === 'sculpt') {
+    activeStrokeId = terrain.beginStroke();
+    strokeDabCount = 0;
+    flattenPlaneY = hit.point.y;
+    isSculpting = true;
+    lastSculptTime = performance.now();
+    doSculptStep(hit);
+  }
 });
 
 window.addEventListener('pointermove', (e) => {
@@ -642,16 +688,31 @@ window.addEventListener('pointermove', (e) => {
     );
     return;
   }
+  if (rampStartPt && hit) {
+    updateRampLine(rampStartPt, hit.point);
+    return;
+  }
   if (isSculpting && hit) {
     const now = performance.now();
     if (now - lastSculptTime >= 28) {
       lastSculptTime = now;
+      strokeDabCount++;
+      // Record incremental undo checkpoint every 5 dabs so Ctrl+Z steps back along the stroke
+      if (strokeDabCount % 5 === 0 && activeStrokeId !== null) {
+        terrain.pushIncrementalStep(activeStrokeId);
+      }
       doSculptStep(hit);
     }
   }
 });
 
 window.addEventListener('pointerup', () => {
+  if (rampStartPt && lastHitPoint) {
+    terrain.applyRamp(rampStartPt, lastHitPoint, state.brushSize, state.materialId);
+    updateRampLine(null, null);
+    rampStartPt = null;
+    showToast('Sculpted ramp');
+  }
   if (isSelectingBox && selStartPt && lastHitPoint) {
     const h = terrain.getWorldDimensions().height;
     const minX = Math.min(selStartPt.x, lastHitPoint.x);
@@ -668,6 +729,7 @@ window.addEventListener('pointerup', () => {
   isSelectingBox = false;
   selStartPt = null;
   isSculpting = false;
+  activeStrokeId = null;
   camState.orbiting = false;
   camState.panning = false;
 });
@@ -675,11 +737,11 @@ window.addEventListener('pointerup', () => {
 renderer.domElement.addEventListener('wheel', (e) => {
   e.preventDefault();
   const factor = e.deltaY > 0 ? 1.1 : 0.91;
-  camState.distance = Math.max(18, Math.min(1100, camState.distance * factor));
+  camState.distance = Math.max(18, Math.min(1400, camState.distance * factor));
   updateCameraTransform();
 }, { passive: false });
 
-// ---------- Build Material Palette UI ----------
+// ---------- Build Real Roblox Material Thumbnail Palette ----------
 const matGrid = document.getElementById('material-grid');
 for (const m of ROBLOX_MATERIALS) {
   const btn = document.createElement('button');
@@ -690,7 +752,12 @@ for (const m of ROBLOX_MATERIALS) {
 
   const swatch = document.createElement('span');
   swatch.className = 'mat-swatch';
-  swatch.style.background = m.hex;
+  if (m.isWater) {
+    swatch.style.background = 'linear-gradient(135deg, #2794a8, #0c545c)';
+  } else {
+    swatch.style.backgroundImage = `url(./materials/${m.name}/color.jpg)`;
+    swatch.style.backgroundColor = m.hex;
+  }
 
   const lbl = document.createElement('span');
   lbl.className = 'mat-label';
@@ -705,8 +772,170 @@ for (const m of ROBLOX_MATERIALS) {
   matGrid.appendChild(btn);
 }
 
-// ---------- UI Bindings ----------
-// Sidebar Tabs
+// ---------- Project Launcher & Persistence ----------
+const launcherEl = document.getElementById('launcher');
+const appEl = document.getElementById('app');
+const btnLauncherClose = document.getElementById('btn-launcher-close');
+const projectNameLabel = document.getElementById('project-name-label');
+const selTerrainSize = document.getElementById('sel-terrain-size');
+const statusDims = document.getElementById('status-dims');
+
+function updateDimsDisplay() {
+  const d = terrain.getWorldDimensions();
+  statusDims.textContent = `${d.width} x ${d.height} x ${d.depth} studs`;
+  selTerrainSize.value = `${terrain.nx},${terrain.ny},${terrain.nz}`;
+}
+
+function captureThumbnail() {
+  renderer.render(scene, camera);
+  return renderer.domElement.toDataURL('image/jpeg', 0.65);
+}
+
+async function saveCurrentProject(silent = false) {
+  if (!state.projectId) {
+    state.projectId = `proj_${Date.now().toString(36)}`;
+  }
+  const data = {
+    id: state.projectId,
+    name: state.projectName,
+    ...terrain.serialize(),
+    preset: state.procBiome,
+    ocean: state.procOcean,
+    waterLevel: state.waterLevel,
+    grassEnabled: state.grassEnabled,
+    grassLength: state.grassLength,
+    windSpeed: state.windSpeed,
+    windAngleDeg: state.windAngleDeg,
+    lighting: state.lighting,
+    thumbnail: captureThumbnail(),
+  };
+  await saveProject(data);
+  if (!silent) showToast(`Saved "${state.projectName}"`);
+}
+
+function openEditorUI() {
+  launcherEl.classList.add('hidden');
+  appEl.classList.remove('hidden');
+  btnLauncherClose.classList.remove('hidden');
+  state.editorReady = true;
+  projectNameLabel.textContent = state.projectName;
+  resizeViewport();
+  updateDimsDisplay();
+}
+
+async function renderRecentProjects() {
+  const listEl = document.getElementById('recent-list');
+  const projects = await listProjects();
+  listEl.innerHTML = '';
+  if (projects.length === 0) {
+    listEl.innerHTML = '<p class="empty-msg">No saved projects yet. Create a new terrain project to get started.</p>';
+    return;
+  }
+  for (const p of projects) {
+    const item = document.createElement('div');
+    item.className = 'recent-item';
+
+    const thumb = document.createElement('img');
+    thumb.className = 'recent-thumb';
+    thumb.alt = '';
+    thumb.src = p.thumbnail || './icons/Terrain.png';
+
+    const meta = document.createElement('div');
+    meta.className = 'recent-meta';
+    const title = document.createElement('strong');
+    title.textContent = p.name || 'Untitled Terrain';
+    const sub = document.createElement('span');
+    sub.textContent = `${p.nx * 4} x ${p.ny * 4} x ${p.nz * 4} studs`;
+    meta.append(title, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'recent-actions';
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'primary';
+    openBtn.textContent = 'Open';
+    openBtn.addEventListener('click', async () => {
+      const full = await loadProject(p.id);
+      if (!full) return;
+      state.projectId = full.id;
+      state.projectName = full.name;
+      terrain.deserialize(full);
+      rebuildBoundsGrid(terrain.getWorldDimensions());
+      if (full.grassEnabled !== undefined) {
+        state.grassEnabled = full.grassEnabled;
+        chkGrassEnabled.checked = full.grassEnabled;
+        grassSystem.setEnabled(full.grassEnabled);
+      }
+      if (full.grassLength !== undefined) {
+        state.grassLength = full.grassLength;
+        inpGlobalGrass.value = String(full.grassLength);
+        outGlobalGrass.textContent = full.grassLength.toFixed(2);
+        grassSystem.setGlobalGrassLength(full.grassLength);
+      }
+      if (full.lighting) applyLighting(full.lighting);
+      openEditorUI();
+      showToast(`Opened "${state.projectName}"`);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'danger-btn';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      await deleteProject(p.id);
+      renderRecentProjects();
+    });
+
+    actions.append(openBtn, delBtn);
+    item.append(thumb, meta, actions);
+    listEl.appendChild(item);
+  }
+}
+
+document.getElementById('btn-create-project').addEventListener('click', async () => {
+  const name = document.getElementById('inp-new-name').value.trim() || 'My Roblox Terrain';
+  const [nx, ny, nz] = document.getElementById('sel-new-size').value.split(',').map(Number);
+  const preset = document.getElementById('sel-new-preset').value;
+  const ocean = document.getElementById('chk-new-ocean').checked;
+
+  state.projectId = `proj_${Date.now().toString(36)}`;
+  state.projectName = name;
+  state.procBiome = preset === 'clear' ? 'hills' : preset;
+  state.procOcean = ocean;
+  document.getElementById('sel-proc-biome').value = state.procBiome;
+  document.getElementById('chk-proc-ocean').checked = ocean;
+
+  terrain.resize(nx, ny, nz, false);
+  const seed = Math.floor(Math.random() * 9000) + 100;
+  state.procSeed = seed;
+  document.getElementById('inp-proc-seed').value = String(seed);
+  terrain.generatePreset(preset, seed, ocean);
+  rebuildBoundsGrid(terrain.getWorldDimensions());
+  camState.distance = Math.max(200, nx * 1.9);
+  updateCameraTransform();
+
+  openEditorUI();
+  await saveCurrentProject(true);
+  showToast(`Created "${name}" (${nx * 4} studs)`);
+});
+
+document.getElementById('btn-projects').addEventListener('click', async () => {
+  if (state.editorReady) await saveCurrentProject(true);
+  await renderRecentProjects();
+  launcherEl.classList.remove('hidden');
+});
+
+btnLauncherClose.addEventListener('click', () => {
+  launcherEl.classList.add('hidden');
+});
+
+document.getElementById('btn-save-project').addEventListener('click', () => {
+  saveCurrentProject(false);
+});
+
+renderRecentProjects();
+
+// ---------- Sidebar Tabs ----------
 document.querySelectorAll('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const tab = btn.dataset.tab;
@@ -722,18 +951,48 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
   });
 });
 
-// Brush Tools
+// ---------- Brushes, Tips & Brush Controls ----------
 const grassBrushSection = document.getElementById('grass-brush-section');
+const rampHint = document.getElementById('ramp-hint');
 document.querySelectorAll('#brush-grid .tool-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     state.tool = btn.dataset.tool;
     document.querySelectorAll('#brush-grid .tool-btn').forEach((b) => b.classList.toggle('active', b === btn));
     grassBrushSection.classList.toggle('hidden', state.tool !== 'grass');
+    rampHint.classList.toggle('hidden', state.tool !== 'ramp');
     rebuildPreviewGeometry();
   });
 });
 
-// Brush Sliders & Shape
+const customTipRow = document.getElementById('custom-tip-row');
+const customTipName = document.getElementById('custom-tip-name');
+const inpCustomTipFile = document.getElementById('inp-custom-tip-file');
+
+document.querySelectorAll('#brush-shape-group .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    state.brushShape = btn.dataset.bshape;
+    document.querySelectorAll('#brush-shape-group .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    customTipRow.classList.toggle('hidden', state.brushShape !== 'custom');
+    rebuildPreviewGeometry();
+  });
+});
+
+document.getElementById('btn-import-tip').addEventListener('click', () => inpCustomTipFile.click());
+inpCustomTipFile.addEventListener('change', async () => {
+  const file = inpCustomTipFile.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    state.customTip = parseObjToBrushTip(text, file.name);
+    customTipName.textContent = state.customTip.name;
+    rebuildPreviewGeometry();
+    showToast(`Loaded custom OBJ brush tip: ${state.customTip.name}`);
+  } catch (err) {
+    showToast(`OBJ import failed: ${err.message}`);
+  }
+  inpCustomTipFile.value = '';
+});
+
 const inpBrushSize = document.getElementById('inp-brush-size');
 const outBrushSize = document.getElementById('out-brush-size');
 inpBrushSize.addEventListener('input', () => {
@@ -749,15 +1008,35 @@ inpBrushStrength.addEventListener('input', () => {
   outBrushStrength.textContent = `${Math.round(state.brushStrength * 100)}%`;
 });
 
-document.querySelectorAll('#brush-shape-group .seg-btn').forEach((btn) => {
+const inpBrushHScale = document.getElementById('inp-brush-hscale');
+const outBrushHScale = document.getElementById('out-brush-hscale');
+inpBrushHScale.addEventListener('input', () => {
+  state.brushHeightScale = Number(inpBrushHScale.value);
+  outBrushHScale.textContent = `${state.brushHeightScale.toFixed(2)}x`;
+  rebuildPreviewGeometry();
+});
+
+const inpBrushRot = document.getElementById('inp-brush-rot');
+const outBrushRot = document.getElementById('out-brush-rot');
+inpBrushRot.addEventListener('input', () => {
+  state.brushRotDeg = Number(inpBrushRot.value);
+  outBrushRot.textContent = `${state.brushRotDeg} deg`;
+});
+
+document.querySelectorAll('#falloff-group .seg-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    state.brushShape = btn.dataset.bshape;
-    document.querySelectorAll('#brush-shape-group .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
-    rebuildPreviewGeometry();
+    state.brushFalloff = btn.dataset.falloff;
+    document.querySelectorAll('#falloff-group .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
   });
 });
 
-// Grass Patch Brush Controls
+document.getElementById('chk-plane-lock').addEventListener('change', (e) => {
+  state.planeLock = e.target.checked;
+});
+document.getElementById('chk-auto-mat').addEventListener('change', (e) => {
+  state.autoMaterial = e.target.checked;
+});
+
 const inpPatchGrass = document.getElementById('inp-patch-grass');
 const outPatchGrass = document.getElementById('out-patch-grass');
 inpPatchGrass.addEventListener('input', () => {
@@ -772,7 +1051,7 @@ document.querySelectorAll('#grass-mode-group .seg-btn').forEach((btn) => {
   });
 });
 
-// Shape Stamp Controls
+// ---------- Shapes & Presets ----------
 document.querySelectorAll('#shape-grid .tool-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     state.shape = btn.dataset.shape;
@@ -812,17 +1091,64 @@ inpShapeRot.addEventListener('input', () => {
   outShapeRot.textContent = `${state.shapeRotDeg} deg`;
 });
 
-// World Presets
 document.querySelectorAll('#preset-grid button').forEach((btn) => {
   btn.addEventListener('click', () => {
     const preset = btn.dataset.preset;
     terrain.pushUndo();
-    terrain.generatePreset(preset);
+    const seed = Math.floor(Math.random() * 9000) + 100;
+    terrain.generatePreset(preset, seed, state.procOcean);
     showToast(`Generated ${btn.textContent}`);
   });
 });
 
-// Water, Grass, Wind, Lighting Controls
+// ---------- Procedural Generator Controls ----------
+const selProcBiome = document.getElementById('sel-proc-biome');
+const inpProcSeed = document.getElementById('inp-proc-seed');
+const inpProcElev = document.getElementById('inp-proc-elev');
+const outProcElev = document.getElementById('out-proc-elev');
+const inpProcRough = document.getElementById('inp-proc-rough');
+const outProcRough = document.getElementById('out-proc-rough');
+const inpProcOctaves = document.getElementById('inp-proc-octaves');
+const outProcOctaves = document.getElementById('out-proc-octaves');
+const chkProcOcean = document.getElementById('chk-proc-ocean');
+
+selProcBiome.addEventListener('change', () => { state.procBiome = selProcBiome.value; });
+inpProcSeed.addEventListener('change', () => { state.procSeed = Number(inpProcSeed.value) || 42; });
+inpProcElev.addEventListener('input', () => { state.procElev = Number(inpProcElev.value); outProcElev.textContent = state.procElev.toFixed(2); });
+inpProcRough.addEventListener('input', () => { state.procRough = Number(inpProcRough.value); outProcRough.textContent = state.procRough.toFixed(1); });
+inpProcOctaves.addEventListener('input', () => { state.procOctaves = Number(inpProcOctaves.value); outProcOctaves.textContent = String(state.procOctaves); });
+chkProcOcean.addEventListener('change', () => { state.procOcean = chkProcOcean.checked; });
+
+function runProcedural(onlyUnedited) {
+  terrain.pushUndo();
+  if (!onlyUnedited) terrain.editedChunks.clear();
+  terrain.generateProcedural({
+    seed: state.procSeed,
+    biome: state.procBiome,
+    elevation: state.procElev,
+    roughness: state.procRough,
+    octaves: state.procOctaves,
+    ocean: state.procOcean,
+    seaLevel: state.waterLevel,
+    onlyUnedited,
+  });
+  showToast(onlyUnedited ? `Generated unloaded areas (seed ${state.procSeed})` : `Generated full map (seed ${state.procSeed})`);
+}
+
+document.getElementById('btn-proc-reroll').addEventListener('click', () => {
+  state.procSeed = Math.floor(Math.random() * 99000) + 1;
+  inpProcSeed.value = String(state.procSeed);
+  runProcedural(true);
+});
+
+document.getElementById('btn-proc-unloaded').addEventListener('click', () => runProcedural(true));
+document.getElementById('btn-proc-clear').addEventListener('click', () => {
+  terrain.clearGenerated();
+  showToast('Cleared generated areas (kept sculpted chunks)');
+});
+document.getElementById('btn-proc-full').addEventListener('click', () => runProcedural(false));
+
+// ---------- Water, Grass, Wind, Lighting ----------
 const inpWaterLevel = document.getElementById('inp-water-level');
 const outWaterLevel = document.getElementById('out-water-level');
 inpWaterLevel.addEventListener('input', () => {
@@ -879,24 +1205,21 @@ document.querySelectorAll('#lighting-group .seg-btn').forEach((btn) => {
   });
 });
 
-// Topbar Controls: Size, Undo/Redo, KashTheKing, Wireframe
-const statusDims = document.getElementById('status-dims');
-function updateDimsDisplay() {
-  const d = terrain.getWorldDimensions();
-  statusDims.textContent = `${d.width} x ${d.height} x ${d.depth} studs`;
-}
-updateDimsDisplay();
-
-document.getElementById('sel-terrain-size').addEventListener('change', (e) => {
+// ---------- Topbar Resize Anytime (Preserves Sculpted Terrain) ----------
+selTerrainSize.addEventListener('change', (e) => {
   const [nx, ny, nz] = e.target.value.split(',').map(Number);
-  terrain.resize(nx, ny, nz, true);
+  terrain.resizePreserve(nx, ny, nz);
   rebuildBoundsGrid(terrain.getWorldDimensions());
   updateDimsDisplay();
-  showToast(`Resized terrain to ${nx * 4} x ${ny * 4} x ${nz * 4} studs`);
+  showToast(`Resized to ${nx * 4} x ${ny * 4} x ${nz * 4} studs (existing terrain preserved)`);
 });
 
 document.getElementById('btn-undo').addEventListener('click', () => {
-  if (terrain.undo()) showToast('Undo');
+  if (terrain.undo()) showToast('Incremental Undo');
+});
+
+document.getElementById('btn-undo-stroke').addEventListener('click', () => {
+  if (terrain.undoFullStroke()) showToast('Full Stroke Undo');
 });
 
 document.getElementById('btn-redo').addEventListener('click', () => {
@@ -942,6 +1265,7 @@ const expStudsReadout = document.getElementById('exp-studs-readout');
 const expPxReadout = document.getElementById('exp-px-readout');
 
 function openExportPanel() {
+  if (!state.editorReady) return;
   const d = terrain.getWorldDimensions();
   expStudsReadout.textContent = `${d.width} x ${d.height} x ${d.depth} studs`;
   expPxReadout.textContent = `${terrain.nx} x ${terrain.nz} px (1 px = 4 studs)`;
@@ -965,18 +1289,9 @@ document.getElementById('btn-export-run').addEventListener('click', async () => 
   }
 
   let count = 0;
-  if (doHeight) {
-    await exportHeightmapPNG(terrain);
-    count++;
-  }
-  if (doColor) {
-    await exportColormapPNG(terrain);
-    count++;
-  }
-  if (doObj) {
-    exportOBJAndMTL(terrain, { includeWater });
-    count++;
-  }
+  if (doHeight) { await exportHeightmapPNG(terrain); count++; }
+  if (doColor) { await exportColormapPNG(terrain); count++; }
+  if (doObj) { exportOBJAndMTL(terrain, { includeWater }); count++; }
   if (doLua) {
     exportRobloxLuauScript(terrain, {
       grassEnabled: state.grassEnabled,
@@ -996,26 +1311,34 @@ window.addEventListener('keydown', (e) => {
   const tag = e.target?.tagName;
   const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
-  // Ctrl+S opens Export panel
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     openExportPanel();
     return;
   }
 
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+  // Ctrl+Shift+Z: full stroke undo
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z') {
     e.preventDefault();
-    if (terrain.undo()) showToast('Undo');
+    if (terrain.undoFullStroke()) showToast('Full Stroke Undo');
     return;
   }
 
-  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+  // Ctrl+Z: incremental undo
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    if (terrain.undo()) showToast('Incremental Undo');
+    return;
+  }
+
+  // Ctrl+Y: redo
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
     e.preventDefault();
     if (terrain.redo()) showToast('Redo');
     return;
   }
 
-  if (isInput) return;
+  if (isInput || !state.editorReady) return;
 
   if (e.key === '[') {
     state.brushSize = Math.max(6, state.brushSize - 4);
@@ -1025,13 +1348,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === ']') {
-    state.brushSize = Math.min(80, state.brushSize + 4);
+    state.brushSize = Math.min(96, state.brushSize + 4);
     inpBrushSize.value = String(state.brushSize);
     outBrushSize.textContent = String(state.brushSize);
     rebuildPreviewGeometry();
     return;
   }
-
   if (e.key === 'Escape' && activeRegion) {
     clearSelection();
     showToast('Selection cleared');
@@ -1045,15 +1367,9 @@ window.addEventListener('keyup', (e) => {
   camState.keys.delete(e.key.toLowerCase());
 });
 
-// ---------- Resize & Animation Loop ----------
-window.addEventListener('resize', () => {
-  const w = viewport.clientWidth;
-  const h = viewport.clientHeight;
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
-});
+window.addEventListener('resize', resizeViewport);
 
+// ---------- Render Loop ----------
 const clock = new THREE.Clock();
 const moveFwd = new THREE.Vector3();
 const moveRight = new THREE.Vector3();
@@ -1063,9 +1379,8 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const elapsed = clock.elapsedTime;
 
-  // WASD + Q/E camera fly movement
-  if (camState.keys.size > 0 && !exportDialog.open) {
-    const speed = (camState.keys.has('shift') ? 220 : 105) * dt;
+  if (state.editorReady && camState.keys.size > 0 && !exportDialog.open) {
+    const speed = (camState.keys.has('shift') ? 240 : 110) * dt;
     camera.getWorldDirection(moveFwd);
     moveRight.crossVectors(moveFwd, camera.up).normalize();
     let moved = false;
@@ -1081,7 +1396,9 @@ function animate() {
   waterMat.uniforms.uTime.value = elapsed;
   grassSystem.update(dt, elapsed);
 
-  renderer.render(scene, camera);
+  if (state.editorReady) {
+    renderer.render(scene, camera);
+  }
 }
 
 animate();
@@ -1089,10 +1406,13 @@ animate();
 // ---------- MCP Connector Bridge ----------
 createTerrainBridge({
   terrain_status: () => ({
+    projectName: state.projectName,
+    editorReady: state.editorReady,
     dimensionsStuds: terrain.getWorldDimensions(),
     voxels: { nx: terrain.nx, ny: terrain.ny, nz: terrain.nz },
     tab: state.tab,
     tool: state.tool,
+    brushShape: state.brushShape,
     materialId: state.materialId,
     waterLevel: state.waterLevel,
     grassEnabled: state.grassEnabled,
@@ -1101,22 +1421,25 @@ createTerrainBridge({
     windAngleDeg: state.windAngleDeg,
     lighting: state.lighting,
     kashVisible: kash.isVisible(),
-    kashPosition: kash.isVisible() ? [kash.position.x, kash.position.y, kash.position.z] : null,
     selection: activeRegion ? { center: activeRegion.centerWorld, size: activeRegion.sizeWorld } : null,
   }),
-  generate_preset: ({ preset, seed }) => {
+  generate_preset: ({ preset, seed, ocean = state.procOcean }) => {
+    if (!state.editorReady) openEditorUI();
     terrain.pushUndo();
-    terrain.generatePreset(preset, seed);
+    terrain.generatePreset(preset, seed, ocean);
+    rebuildBoundsGrid(terrain.getWorldDimensions());
     return `Generated ${preset}`;
   },
   resize_terrain: ({ nx, ny, nz }) => {
-    terrain.resize(nx, ny, nz, true);
+    if (!state.editorReady) openEditorUI();
+    terrain.resizePreserve(nx, ny, nz);
     rebuildBoundsGrid(terrain.getWorldDimensions());
     updateDimsDisplay();
     return `Resized to ${nx * 4} x ${ny * 4} x ${nz * 4} studs`;
   },
   sculpt_brush: ({ tool, center, radius = 20, strength = 0.7, shape = 'sphere', materialId = state.materialId, grassLength = 0.8, grassErase = false }) => {
-    terrain.pushUndo();
+    if (!state.editorReady) openEditorUI();
+    terrain.beginStroke();
     terrain.applyBrush({
       tool,
       center: new THREE.Vector3(center[0], center[1], center[2]),
@@ -1132,6 +1455,7 @@ createTerrainBridge({
     return `Applied ${tool} brush at [${center.join(', ')}]`;
   },
   stamp_shape: ({ shape, center, size = 48, height = 44, rotationYDeg = 0, mode = 'add', materialId = state.materialId }) => {
+    if (!state.editorReady) openEditorUI();
     terrain.stampShape({
       shape,
       center: new THREE.Vector3(center[0], center[1], center[2]),
@@ -1144,6 +1468,7 @@ createTerrainBridge({
     return `${mode === 'carve' ? 'Carved' : 'Stamped'} ${shape} at [${center.join(', ')}]`;
   },
   select_region: ({ min, max }) => {
+    if (!state.editorReady) openEditorUI();
     selectWorldRegion(min, max);
     return { center: activeRegion.centerWorld, size: activeRegion.sizeWorld };
   },
@@ -1209,6 +1534,6 @@ createTerrainBridge({
     }
     return { exported: saved };
   },
-  undo: () => (terrain.undo() ? 'Undone' : 'Nothing to undo'),
+  undo: () => (terrain.undo() ? 'Incremental Undo' : 'Nothing to undo'),
   redo: () => (terrain.redo() ? 'Redone' : 'Nothing to redo'),
 });

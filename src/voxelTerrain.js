@@ -28,7 +28,9 @@ export class VoxelTerrain {
 
     this.undoStack = [];
     this.redoStack = [];
-    this.maxUndo = 25;
+    this.maxUndo = 60;
+    this.strokeCounter = 0;
+    this.editedChunks = new Set(); // tracks manually sculpted/stamped chunks
     this.onGrassDirty = null;
 
     this.resize(sizeX, sizeY, sizeZ, false);
@@ -53,10 +55,93 @@ export class VoxelTerrain {
 
     this.undoStack = [];
     this.redoStack = [];
+    this.editedChunks.clear();
 
     if (generate) {
       this.generatePreset('hills');
     }
+  }
+
+  // Resize terrain while preserving existing sculpted voxels centered in the new grid
+  resizePreserve(newNx, newNy, newNz) {
+    const oldNx = this.nx, oldNy = this.ny, oldNz = this.nz;
+    const oldOcc = this.occupancy;
+    const oldMat = this.material;
+    const oldGrass = this.grassMap;
+    const oldEdited = new Set(this.editedChunks);
+
+    this.disposeChunks();
+    this.nx = newNx;
+    this.ny = newNy;
+    this.nz = newNz;
+    this.total = newNx * newNy * newNz;
+    this.occupancy = new Uint8Array(this.total);
+    this.material = new Uint8Array(this.total);
+    this.grassMap = new Uint8Array(this.total);
+
+    this.chunksX = Math.ceil(this.nx / CHUNK_SIZE);
+    this.chunksZ = Math.ceil(this.nz / CHUNK_SIZE);
+    this.originX = -(this.nx * VOXEL_SIZE) * 0.5;
+    this.originZ = -(this.nz * VOXEL_SIZE) * 0.5;
+
+    const offX = Math.floor((newNx - oldNx) * 0.5);
+    const offZ = Math.floor((newNz - oldNz) * 0.5);
+
+    for (let y = 0; y < Math.min(oldNy, newNy); y++) {
+      for (let z = 0; z < oldNz; z++) {
+        const nz = z + offZ;
+        if (nz < 2 || nz >= newNz - 2) continue;
+        for (let x = 0; x < oldNx; x++) {
+          const nx = x + offX;
+          if (nx < 2 || nx >= newNx - 2) continue;
+          const oi = (y * oldNz + z) * oldNx + x;
+          const ni = this.idx(nx, y, nz);
+          this.occupancy[ni] = oldOcc[oi];
+          this.material[ni] = oldMat[oi];
+          this.grassMap[ni] = oldGrass[oi];
+        }
+      }
+    }
+
+    // Remap edited chunks to new chunk coordinates
+    this.editedChunks.clear();
+    const cOffX = Math.round(offX / CHUNK_SIZE);
+    const cOffZ = Math.round(offZ / CHUNK_SIZE);
+    for (const key of oldEdited) {
+      const [cx, cz] = key.split(',').map(Number);
+      const ncx = cx + cOffX;
+      const ncz = cz + cOffZ;
+      if (ncx >= 0 && ncx < this.chunksX && ncz >= 0 && ncz < this.chunksZ) {
+        this.editedChunks.add(`${ncx},${ncz}`);
+      }
+    }
+
+    this.undoStack = [];
+    this.redoStack = [];
+    this.markAllDirty();
+    this.rebuildDirtyChunks();
+  }
+
+  serialize() {
+    return {
+      nx: this.nx,
+      ny: this.ny,
+      nz: this.nz,
+      occupancy: new Uint8Array(this.occupancy),
+      material: new Uint8Array(this.material),
+      grassMap: new Uint8Array(this.grassMap),
+      editedChunks: Array.from(this.editedChunks),
+    };
+  }
+
+  deserialize(data) {
+    this.resize(data.nx, data.ny, data.nz, false);
+    this.occupancy.set(data.occupancy);
+    this.material.set(data.material);
+    if (data.grassMap) this.grassMap.set(data.grassMap);
+    this.editedChunks = new Set(data.editedChunks || []);
+    this.markAllDirty();
+    this.rebuildDirtyChunks();
   }
 
   disposeChunks() {
@@ -106,9 +191,18 @@ export class VoxelTerrain {
     };
   }
 
-  // Undo / Redo snapshot of full grid (compact: ~1.5 MB for 128x40x128)
-  pushUndo() {
+  // Incremental + Full-Stroke Undo/Redo
+  beginStroke() {
+    this.strokeCounter++;
+    this.pushUndo(this.strokeCounter, true);
+    return this.strokeCounter;
+  }
+
+  pushUndo(strokeId = null, isStrokeStart = true) {
+    const sid = strokeId ?? ++this.strokeCounter;
     this.undoStack.push({
+      strokeId: sid,
+      isStrokeStart,
       occupancy: new Uint8Array(this.occupancy),
       material: new Uint8Array(this.material),
       grassMap: new Uint8Array(this.grassMap),
@@ -117,9 +211,24 @@ export class VoxelTerrain {
     this.redoStack.length = 0;
   }
 
+  pushIncrementalStep(strokeId) {
+    this.undoStack.push({
+      strokeId,
+      isStrokeStart: false,
+      occupancy: new Uint8Array(this.occupancy),
+      material: new Uint8Array(this.material),
+      grassMap: new Uint8Array(this.grassMap),
+    });
+    if (this.undoStack.length > this.maxUndo) this.undoStack.shift();
+    this.redoStack.length = 0;
+  }
+
+  // Ctrl+Z: incremental undo (steps back one dab checkpoint at a time)
   undo() {
     if (this.undoStack.length === 0) return false;
     this.redoStack.push({
+      strokeId: this.undoStack[this.undoStack.length - 1].strokeId,
+      isStrokeStart: false,
       occupancy: new Uint8Array(this.occupancy),
       material: new Uint8Array(this.material),
       grassMap: new Uint8Array(this.grassMap),
@@ -133,20 +242,57 @@ export class VoxelTerrain {
     return true;
   }
 
-  redo() {
-    if (this.redoStack.length === 0) return false;
-    this.undoStack.push({
+  // Ctrl+Shift+Z: full stroke undo (jumps all the way back to before the entire stroke started)
+  undoFullStroke() {
+    if (this.undoStack.length === 0) return false;
+    const targetStroke = this.undoStack[this.undoStack.length - 1].strokeId;
+    this.redoStack.push({
+      strokeId: targetStroke,
+      isStrokeStart: true,
       occupancy: new Uint8Array(this.occupancy),
       material: new Uint8Array(this.material),
       grassMap: new Uint8Array(this.grassMap),
     });
-    const snap = this.redoStack.pop();
+    let snap = this.undoStack.pop();
+    while (this.undoStack.length > 0 && !snap.isStrokeStart && this.undoStack[this.undoStack.length - 1].strokeId === targetStroke) {
+      snap = this.undoStack.pop();
+    }
     this.occupancy.set(snap.occupancy);
     this.material.set(snap.material);
     this.grassMap.set(snap.grassMap);
     this.markAllDirty();
     this.rebuildDirtyChunks();
     return true;
+  }
+
+  redo() {
+    if (this.redoStack.length === 0) return false;
+    const snap = this.redoStack.pop();
+    this.undoStack.push({
+      strokeId: snap.strokeId,
+      isStrokeStart: true,
+      occupancy: new Uint8Array(this.occupancy),
+      material: new Uint8Array(this.material),
+      grassMap: new Uint8Array(this.grassMap),
+    });
+    this.occupancy.set(snap.occupancy);
+    this.material.set(snap.material);
+    this.grassMap.set(snap.grassMap);
+    this.markAllDirty();
+    this.rebuildDirtyChunks();
+    return true;
+  }
+
+  markEditedBox(minVx, minVz, maxVx, maxVz) {
+    const cx0 = Math.max(0, Math.floor(minVx / CHUNK_SIZE));
+    const cz0 = Math.max(0, Math.floor(minVz / CHUNK_SIZE));
+    const cx1 = Math.min(this.chunksX - 1, Math.floor(maxVx / CHUNK_SIZE));
+    const cz1 = Math.min(this.chunksZ - 1, Math.floor(maxVz / CHUNK_SIZE));
+    for (let cz = cz0; cz <= cz1; cz++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        this.editedChunks.add(`${cx},${cz}`);
+      }
+    }
   }
 
   markAllDirty() {
@@ -242,57 +388,130 @@ export class VoxelTerrain {
     return 0;
   }
 
-  // World presets
-  generatePreset(preset = 'hills', seed = Math.floor(Math.random() * 10000)) {
-    this.occupancy.fill(0);
-    this.material.fill(AIR_ID);
-    this.grassMap.fill(0);
-
+  // World presets & Procedural Generator
+  generatePreset(preset = 'hills', seed = Math.floor(Math.random() * 10000), ocean = true) {
     if (preset === 'clear') {
+      this.occupancy.fill(0);
+      this.material.fill(AIR_ID);
+      this.grassMap.fill(0);
+      this.editedChunks.clear();
       this.markAllDirty();
       this.rebuildDirtyChunks();
       return;
     }
 
+    const defaults = {
+      hills:           { biome: 'hills',           elevation: 1.0, roughness: 1.0, octaves: 4, seaLevel: Math.round(this.ny * 0.22) * VOXEL_SIZE, snowLine: 0.78 },
+      islands:         { biome: 'islands',         elevation: 1.0, roughness: 1.0, octaves: 4, seaLevel: Math.round(this.ny * 0.26) * VOXEL_SIZE, snowLine: 0.85 },
+      island:          { biome: 'islands',         elevation: 1.0, roughness: 1.0, octaves: 4, seaLevel: Math.round(this.ny * 0.26) * VOXEL_SIZE, snowLine: 0.85 },
+      volcano:         { biome: 'volcano',         elevation: 1.15, roughness: 1.0, octaves: 4, seaLevel: Math.round(this.ny * 0.16) * VOXEL_SIZE, snowLine: 0.95 },
+      volcano_island:  { biome: 'volcano_island',  elevation: 1.15, roughness: 1.0, octaves: 4, seaLevel: Math.round(this.ny * 0.25) * VOXEL_SIZE, snowLine: 0.95 },
+      rocky_mountains: { biome: 'rocky_mountains', elevation: 1.25, roughness: 1.1, octaves: 5, seaLevel: Math.round(this.ny * 0.15) * VOXEL_SIZE, snowLine: 0.56 },
+      mountains:       { biome: 'rocky_mountains', elevation: 1.25, roughness: 1.1, octaves: 5, seaLevel: Math.round(this.ny * 0.15) * VOXEL_SIZE, snowLine: 0.56 },
+      flat_plains:     { biome: 'flat_plains',     elevation: 0.25, roughness: 0.6, octaves: 2, seaLevel: Math.round(this.ny * 0.16) * VOXEL_SIZE, snowLine: 0.95 },
+      flat:            { biome: 'flat_plains',     elevation: 0.0, roughness: 0.5, octaves: 2, seaLevel: Math.round(this.ny * 0.16) * VOXEL_SIZE, snowLine: 0.95 },
+      canyon:          { biome: 'canyon',          elevation: 1.1, roughness: 1.0, octaves: 4, seaLevel: Math.round(this.ny * 0.18) * VOXEL_SIZE, snowLine: 0.95 },
+    };
+
+    const cfg = defaults[preset] || defaults.hills;
+    this.editedChunks.clear();
+    this.generateProcedural({
+      seed,
+      biome: cfg.biome,
+      elevation: cfg.elevation,
+      roughness: cfg.roughness,
+      octaves: cfg.octaves,
+      ocean,
+      seaLevel: cfg.seaLevel,
+      snowLine: cfg.snowLine,
+      onlyUnedited: false,
+    });
+  }
+
+  generateProcedural({
+    seed = 42,
+    biome = 'hills',
+    elevation = 1.0,
+    roughness = 1.0,
+    octaves = 4,
+    ocean = true,
+    seaLevel = 32,
+    snowLine = 0.62,
+    onlyUnedited = false,
+  } = {}) {
+    if (!onlyUnedited) {
+      this.occupancy.fill(0);
+      this.material.fill(AIR_ID);
+      this.grassMap.fill(0);
+    }
+
     const halfX = this.nx * 0.5;
     const halfZ = this.nz * 0.5;
-    const waterY = preset === 'island' ? Math.floor(this.ny * 0.24) : preset === 'hills' ? Math.floor(this.ny * 0.2) : preset === 'canyon' ? Math.floor(this.ny * 0.16) : 0;
+    const waterY = ocean ? Math.max(1, Math.min(this.ny - 3, Math.round(seaLevel / VOXEL_SIZE))) : 0;
+    const freqScale = 0.022 * Math.max(0.3, roughness);
 
     for (let z = 2; z < this.nz - 2; z++) {
+      const cz = Math.floor(z / CHUNK_SIZE);
       for (let x = 2; x < this.nx - 2; x++) {
+        const cx = Math.floor(x / CHUNK_SIZE);
+        if (onlyUnedited && this.editedChunks.has(`${cx},${cz}`)) continue;
+
+        // Clear column before regenerating
+        if (onlyUnedited) {
+          for (let y = 0; y < this.ny; y++) {
+            const ci = this.idx(x, y, z);
+            this.occupancy[ci] = 0;
+            this.material[ci] = AIR_ID;
+            this.grassMap[ci] = 0;
+          }
+        }
+
         const nx = (x - halfX) / this.nx;
         const nz = (z - halfZ) / this.nz;
         const dist = Math.sqrt(nx * nx + nz * nz) * 2.0;
 
-        let h = 6;
+        let h = this.ny * 0.24;
         let slopeHint = 0;
+        let isLavaCrater = false;
 
-        if (preset === 'flat') {
-          h = Math.floor(this.ny * 0.22);
-        } else if (preset === 'hills') {
-          const base = fbm2D(x * 0.024, z * 0.024, 4, seed) * 6.5;
-          const ridge = ridged2D(x * 0.018, z * 0.018, 3, seed + 7) * 8.5;
-          const lakeMask = Math.exp(-((nx + 0.16) * (nx + 0.16) + (nz - 0.14) * (nz - 0.14)) * 28);
-          h = this.ny * 0.34 + base + ridge * 0.55 - lakeMask * 11.5;
+        if (biome === 'flat_plains') {
+          const gentle = elevation > 0.01 ? fbm2D(x * freqScale * 0.7, z * freqScale * 0.7, octaves, seed) * 2.5 * elevation : 0;
+          h = this.ny * 0.25 + gentle;
+        } else if (biome === 'hills') {
+          const base = fbm2D(x * freqScale, z * freqScale, octaves, seed) * 6.5 * elevation;
+          const ridge = ridged2D(x * freqScale * 0.8, z * freqScale * 0.8, Math.max(2, octaves - 1), seed + 7) * 8.5 * elevation;
+          const lakeMask = ocean ? Math.exp(-((nx + 0.16) * (nx + 0.16) + (nz - 0.14) * (nz - 0.14)) * 26) : 0;
+          h = this.ny * 0.32 + base + ridge * 0.55 - lakeMask * 11.5;
           slopeHint = ridge;
-        } else if (preset === 'mountains') {
-          const ridge = ridged2D(x * 0.022, z * 0.022, 5, seed) * (this.ny * 0.58);
-          const detail = fbm2D(x * 0.05, z * 0.05, 3, seed + 19) * 3.5;
-          const edgeFade = Math.max(0.15, 1.0 - Math.pow(dist, 2.4) * 0.55);
+        } else if (biome === 'islands') {
+          // Multi-island archipelago
+          const mask1 = Math.max(0, 1.0 - dist * 1.15);
+          const arch = fbm2D(x * freqScale * 1.4, z * freqScale * 1.4, octaves, seed) * 0.65 + 0.45;
+          const peak = ridged2D(x * freqScale * 1.2, z * freqScale * 1.2, Math.max(2, octaves - 1), seed + 33) * 12.0 * elevation;
+          h = 2 + Math.max(0, mask1 * 0.75 + arch * 0.55 - 0.32) * (this.ny * 0.42 * elevation + peak * 0.5);
+          slopeHint = peak;
+        } else if (biome === 'volcano' || biome === 'volcano_island') {
+          const r = dist;
+          const cone = Math.max(0, 1.0 - r * (biome === 'volcano_island' ? 1.18 : 0.95));
+          const crater = r < 0.22 ? (0.22 - r) / 0.22 : 0;
+          const detail = fbm2D(x * freqScale * 1.5, z * freqScale * 1.5, octaves, seed) * 4.5 * elevation;
+          const ridge = ridged2D(x * freqScale * 1.8, z * freqScale * 1.8, 3, seed + 17) * 5.0 * elevation;
+          const baseFloor = biome === 'volcano_island' ? 2.5 : this.ny * 0.22;
+          h = baseFloor + Math.pow(cone, 1.25) * (this.ny * 0.62 * elevation) + (detail + ridge) * cone - crater * (this.ny * 0.24 * elevation);
+          slopeHint = cone * 16;
+          if (r < 0.15) isLavaCrater = true;
+        } else if (biome === 'rocky_mountains') {
+          const ridge = ridged2D(x * freqScale, z * freqScale, octaves, seed) * (this.ny * 0.54 * elevation);
+          const detail = fbm2D(x * freqScale * 2.1, z * freqScale * 2.1, 3, seed + 19) * 3.8 * elevation;
+          const edgeFade = Math.max(0.18, 1.0 - Math.pow(dist, 2.4) * 0.52);
           h = 4 + (ridge + detail) * edgeFade;
           slopeHint = ridge;
-        } else if (preset === 'island') {
-          const islandFalloff = Math.max(0, 1.0 - dist * 1.12);
-          const hills = fbm2D(x * 0.032, z * 0.032, 4, seed) * 6.5;
-          const peak = ridged2D(x * 0.028, z * 0.028, 3, seed + 33) * 11.0;
-          h = 2 + islandFalloff * (this.ny * 0.42 + hills + peak * 0.65);
-          slopeHint = peak;
-        } else if (preset === 'canyon') {
-          const river = Math.abs(nx + fbm2D(x * 0.02, z * 0.02, 2, seed) * 0.25);
+        } else if (biome === 'canyon') {
+          const river = Math.abs(nx + fbm2D(x * freqScale * 0.9, z * freqScale * 0.9, 2, seed) * 0.25);
           const cut = Math.min(1, Math.max(0, (river - 0.08) / 0.16));
-          const terrace = Math.floor(cut * 4.5) / 4.5 * 0.45 + cut * 0.55;
-          const mesa = fbm2D(x * 0.035, z * 0.035, 3, seed + 5) * 4.0;
-          h = 4 + terrace * (this.ny * 0.48) + mesa;
+          const terrace = (Math.floor(cut * 4.5) / 4.5) * 0.45 + cut * 0.55;
+          const mesa = fbm2D(x * freqScale * 1.5, z * freqScale * 1.5, octaves, seed + 5) * 4.0 * elevation;
+          h = 4 + terrace * (this.ny * 0.48 * elevation) + mesa;
         }
 
         h = Math.max(2, Math.min(this.ny - 3, h));
@@ -304,27 +523,35 @@ export class VoxelTerrain {
           if (y < topY) occ = 255;
           else if (y === topY) occ = Math.round(128 + frac * 127);
           else if (frac > 0.5) occ = Math.round((frac - 0.5) * 200);
-
           if (occ <= 0) continue;
 
           let mat = 1; // Grass
-          if (preset === 'canyon') {
-            mat = y > topY - 2 ? 10 : (y % 4 < 2 ? 10 : 9); // Sandstone & Limestone layers
-          } else if (preset === 'mountains') {
-            if (y > this.ny * 0.56) mat = 11; // Snow
-            else if (y > this.ny * 0.36 || slopeHint > 14) mat = 6; // Rock
-            else if (y === topY || y === topY - 1) mat = 1; // Grass
+          if (isLavaCrater && y >= topY - 2) {
+            mat = 15; // CrackedLava
+          } else if (biome === 'volcano' || biome === 'volcano_island') {
+            if (biome === 'volcano_island' && waterY > 0 && y <= waterY + 1) mat = 5; // Sand beach
+            else if (y > this.ny * 0.38) mat = 8; // Basalt
+            else if (y > this.ny * 0.28) mat = 6; // Rock
+            else if (y >= topY - 1) mat = 1; // Grass foothills
             else mat = 3; // Ground
-          } else if (preset === 'island') {
-            if (y <= waterY + 1) mat = 5; // Sand
+          } else if (biome === 'canyon') {
+            mat = y > topY - 2 ? 10 : (y % 4 < 2 ? 10 : 9); // Sandstone & Limestone
+          } else if (biome === 'rocky_mountains') {
+            if (y > this.ny * snowLine) mat = 11; // Snow
+            else if (y > this.ny * 0.34 || slopeHint > 13) mat = 6; // Rock
+            else if (y >= topY - 1) mat = 1; // Grass
+            else mat = 3;
+          } else if (biome === 'islands') {
+            if (waterY > 0 && y <= waterY + 1) mat = 5; // Sand
+            else if (y > this.ny * 0.48) mat = 6; // Rock
+            else if (y >= topY - 1) mat = 1; // Grass
+            else mat = 3;
+          } else if (biome === 'hills') {
+            if (waterY > 0 && y <= waterY && topY <= waterY + 1) mat = 5; // Sand near shore
+            else if (y > this.ny * snowLine) mat = 11; // Snow
             else if (y > this.ny * 0.46) mat = 6; // Rock
             else if (y >= topY - 1) mat = 1; // Grass
-            else mat = 3; // Ground
-          } else if (preset === 'hills') {
-            if (y <= waterY && topY <= waterY + 1) mat = 5; // Sand near shore
-            else if (y > this.ny * 0.48) mat = 6; // Rock peaks
-            else if (y >= topY - 1) mat = 1; // Grass
-            else mat = 3; // Ground
+            else mat = 3;
           } else {
             mat = y >= topY - 1 ? 1 : 3;
           }
@@ -334,7 +561,6 @@ export class VoxelTerrain {
           this.material[i] = mat;
         }
 
-        // Fill Roblox water up to waterY in open air basins
         if (waterY > 0 && topY < waterY) {
           for (let y = topY + 1; y <= waterY; y++) {
             const i = this.idx(x, y, z);
@@ -347,6 +573,26 @@ export class VoxelTerrain {
       }
     }
 
+    this.markAllDirty();
+    this.rebuildDirtyChunks();
+  }
+
+  // Clear only procedurally generated (non-edited) chunks so user can re-roll around hand-sculpted work
+  clearGenerated() {
+    this.pushUndo();
+    for (let z = 0; z < this.nz; z++) {
+      const cz = Math.floor(z / CHUNK_SIZE);
+      for (let x = 0; x < this.nx; x++) {
+        const cx = Math.floor(x / CHUNK_SIZE);
+        if (this.editedChunks.has(`${cx},${cz}`)) continue;
+        for (let y = 0; y < this.ny; y++) {
+          const i = this.idx(x, y, z);
+          this.occupancy[i] = 0;
+          this.material[i] = AIR_ID;
+          this.grassMap[i] = 0;
+        }
+      }
+    }
     this.markAllDirty();
     this.rebuildDirtyChunks();
   }
@@ -382,7 +628,7 @@ export class VoxelTerrain {
     this.rebuildDirtyChunks();
   }
 
-  // Sculpting brush application
+  // Sculpting brush application (supports 12 brushes, 6 tips including Cone, Pyramid & Custom OBJ Mesh)
   applyBrush({
     tool,
     center,
@@ -390,74 +636,123 @@ export class VoxelTerrain {
     radius = 16,
     strength = 0.65,
     shape = 'sphere',
+    falloffType = 'smooth',
+    heightScale = 1.0,
+    rotationY = 0,
+    planeLock = false,
+    autoMaterial = false,
+    customTip = null,
     materialId = 1,
     flattenY = 0,
     grassLength = 0.7,
     grassErase = false,
   }) {
     const rVox = Math.max(1, radius / VOXEL_SIZE);
+    const ryVox = Math.max(1, rVox * heightScale);
     let [cx, cy, cz] = this.worldToVoxel(center.x, center.y, center.z);
+
+    if (planeLock) {
+      cy = flattenY / VOXEL_SIZE;
+    }
 
     // Cave tool shifts slightly inward along -normal so it tunnels right into hillsides
     if (tool === 'cave' && normal) {
       cx -= normal.x * rVox * 0.45;
-      cy -= normal.y * rVox * 0.35;
+      cy -= normal.y * ryVox * 0.35;
       cz -= normal.z * rVox * 0.45;
     }
 
-    const pad = Math.ceil(rVox) + 1;
-    const x0 = Math.max(1, Math.floor(cx - pad));
-    const x1 = Math.min(this.nx - 2, Math.ceil(cx + pad));
-    const y0 = Math.max(1, Math.floor(cy - pad));
-    const y1 = Math.min(this.ny - 2, Math.ceil(cy + pad));
-    const z0 = Math.max(1, Math.floor(cz - pad));
-    const z1 = Math.min(this.nz - 2, Math.ceil(cz + pad));
+    const padXZ = Math.ceil(rVox * 1.25) + 1;
+    const padY = Math.ceil(ryVox * 1.25) + 1;
+    const x0 = Math.max(2, Math.floor(cx - padXZ));
+    const x1 = Math.min(this.nx - 3, Math.ceil(cx + padXZ));
+    const y0 = Math.max(1, Math.floor(cy - padY));
+    const y1 = Math.min(this.ny - 2, Math.ceil(cy + padY));
+    const z0 = Math.max(2, Math.floor(cz - padXZ));
+    const z1 = Math.min(this.nz - 3, Math.ceil(cz + padXZ));
 
-    let smoothCopy = null;
-    if (tool === 'smooth') {
-      const sx = x1 - x0 + 3;
-      const sy = y1 - y0 + 3;
-      const sz = z1 - z0 + 3;
-      smoothCopy = new Uint8Array(sx * sy * sz);
+    const needsCopy = tool === 'smooth' || tool === 'erode' || tool === 'grow';
+    let copyGrid = null;
+    const sx = x1 - x0 + 3;
+    const sy = y1 - y0 + 3;
+    const sz = z1 - z0 + 3;
+    if (needsCopy) {
+      copyGrid = new Uint8Array(sx * sy * sz);
       for (let y = y0 - 1; y <= y1 + 1; y++) {
         for (let z = z0 - 1; z <= z1 + 1; z++) {
           for (let x = x0 - 1; x <= x1 + 1; x++) {
             const li = ((y - (y0 - 1)) * sz + (z - (z0 - 1))) * sx + (x - (x0 - 1));
-            smoothCopy[li] = this.getSolidOcc(x, y, z);
+            copyGrid[li] = this.getSolidOcc(x, y, z);
           }
         }
       }
     }
 
-    const sx = x1 - x0 + 3;
-    const sz = z1 - z0 + 3;
     const targetVy = flattenY / VOXEL_SIZE;
+    const cosR = Math.cos(-rotationY);
+    const sinR = Math.sin(-rotationY);
 
     for (let y = y0; y <= y1; y++) {
       for (let z = z0; z <= z1; z++) {
         for (let x = x0; x <= x1; x++) {
-          const dx = x - cx;
-          const dy = y - cy;
-          const dz = z - cz;
+          const dx0 = x - cx;
+          const dy = (y - cy) / Math.max(0.2, heightScale);
+          const dz0 = z - cz;
+          const dx = dx0 * cosR - dz0 * sinR;
+          const dz = dx0 * sinR + dz0 * cosR;
 
-          let d;
+          let d = 2.0;
           if (shape === 'cube') {
             d = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) / rVox;
           } else if (shape === 'cylinder') {
             d = Math.max(Math.sqrt(dx * dx + dz * dz) / rVox, Math.abs(dy) / (rVox * 1.1));
+          } else if (shape === 'cone') {
+            // Upright cone pointing +Y
+            const nyNorm = (dy / rVox + 1.0) * 0.5; // 0 at base, 1 at tip
+            if (nyNorm >= 0 && nyNorm <= 1) {
+              const allowedR = Math.max(0.05, 1.0 - nyNorm);
+              const rXZ = Math.sqrt(dx * dx + dz * dz) / rVox;
+              d = Math.max(rXZ / allowedR, Math.abs(dy / rVox));
+            }
+          } else if (shape === 'pyramid') {
+            const nyNorm = (dy / rVox + 1.0) * 0.5;
+            if (nyNorm >= 0 && nyNorm <= 1) {
+              const allowedR = Math.max(0.05, 1.0 - nyNorm);
+              const rBox = Math.max(Math.abs(dx), Math.abs(dz)) / rVox;
+              d = Math.max(rBox / allowedR, Math.abs(dy / rVox));
+            }
+          } else if (shape === 'custom' && customTip) {
+            const u = (dx / rVox + 1.0) * 0.5;
+            const v = (dy / rVox + 1.0) * 0.5;
+            const w = (dz / rVox + 1.0) * 0.5;
+            if (u >= 0 && u < 1 && v >= 0 && v < 1 && w >= 0 && w < 1) {
+              const res = customTip.res;
+              const ix = Math.floor(u * res);
+              const iy = Math.floor(v * res);
+              const iz = Math.floor(w * res);
+              const inside = customTip.mask[(iy * res + iz) * res + ix] > 0;
+              d = inside ? 0.15 : 2.0;
+            }
           } else {
             d = Math.sqrt(dx * dx + dy * dy + dz * dz) / rVox;
           }
           if (d >= 1.0) continue;
 
-          const falloff = (1.0 - d) * (1.0 - d);
+          let falloff;
+          if (falloffType === 'hard') falloff = 1.0;
+          else if (falloffType === 'soft') falloff = Math.pow(1.0 - d, 3.0);
+          else falloff = (1.0 - d) * (1.0 - d);
+
           const i = this.idx(x, y, z);
           const curOcc = this.occupancy[i];
           const curMat = this.material[i];
+          const chosenMat = autoMaterial
+            ? (y > this.ny * 0.65 ? 11 : Math.abs(dy) < rVox * 0.35 && normal && normal.y < 0.65 ? 6 : materialId)
+            : materialId;
 
           if (tool === 'add') {
             const delta = Math.round(falloff * strength * 120);
-            if (materialId === WATER_ID) {
+            if (chosenMat === WATER_ID) {
               if (curMat === AIR_ID || curMat === WATER_ID || curOcc < 128) {
                 this.occupancy[i] = Math.min(255, curOcc + delta);
                 this.material[i] = WATER_ID;
@@ -466,7 +761,7 @@ export class VoxelTerrain {
               const base = curMat === WATER_ID ? 0 : curOcc;
               const next = Math.min(255, base + delta);
               this.occupancy[i] = next;
-              if (next > 0) this.material[i] = materialId;
+              if (next > 0) this.material[i] = chosenMat;
             }
           } else if (tool === 'subtract' || tool === 'cave') {
             const mult = tool === 'cave' ? 190 : 135;
@@ -475,10 +770,7 @@ export class VoxelTerrain {
             this.occupancy[i] = next;
             if (next === 0) this.material[i] = AIR_ID;
           } else if (tool === 'chisel') {
-            // Sharp planar / angular chiseling for rocky cliffs and ledges
-            const planeDist = normal
-              ? (dx * normal.x + dy * normal.y + dz * normal.z)
-              : dy;
+            const planeDist = normal ? (dx * normal.x + dy * normal.y + dz * normal.z) : dy;
             if (planeDist > -0.35 * rVox) {
               const sharp = Math.max(0, 1.0 - d * 0.85);
               const delta = Math.round(sharp * strength * 175);
@@ -486,14 +778,14 @@ export class VoxelTerrain {
               this.occupancy[i] = next;
               if (next === 0) this.material[i] = AIR_ID;
             }
-          } else if (tool === 'smooth' && smoothCopy) {
+          } else if (tool === 'smooth' && copyGrid) {
             if (curMat === WATER_ID) continue;
             let sum = 0;
             for (let oy = -1; oy <= 1; oy++) {
               for (let oz = -1; oz <= 1; oz++) {
                 for (let ox = -1; ox <= 1; ox++) {
                   const li = ((y + oy - (y0 - 1)) * sz + (z + oz - (z0 - 1))) * sx + (x + ox - (x0 - 1));
-                  sum += smoothCopy[li];
+                  sum += copyGrid[li];
                 }
               }
             }
@@ -502,7 +794,60 @@ export class VoxelTerrain {
             const next = Math.round(curOcc + (avg - curOcc) * blend);
             this.occupancy[i] = next;
             if (next === 0) this.material[i] = AIR_ID;
-            else if (curMat === AIR_ID) this.material[i] = materialId;
+            else if (curMat === AIR_ID) this.material[i] = chosenMat;
+          } else if (tool === 'erode' && copyGrid) {
+            if (curMat === WATER_ID) continue;
+            // Wear down exposed peaks & steep faces where neighbors are lower/air
+            let solidNeighbors = 0;
+            for (let oy = -1; oy <= 1; oy++) {
+              for (let oz = -1; oz <= 1; oz++) {
+                for (let ox = -1; ox <= 1; ox++) {
+                  const li = ((y + oy - (y0 - 1)) * sz + (z + oz - (z0 - 1))) * sx + (x + ox - (x0 - 1));
+                  if (copyGrid[li] >= 128) solidNeighbors++;
+                }
+              }
+            }
+            if (curOcc > 0 && solidNeighbors < 16) {
+              const wear = Math.round(falloff * strength * (16 - solidNeighbors) * 14);
+              const next = Math.max(0, curOcc - wear);
+              this.occupancy[i] = next;
+              if (next === 0) this.material[i] = AIR_ID;
+              else if (autoMaterial) this.material[i] = 6; // Expose rock
+            }
+          } else if (tool === 'grow' && copyGrid) {
+            if (curMat === WATER_ID) continue;
+            // Expand surface uniformly outward along existing solid neighbors
+            let maxN = curOcc;
+            for (let oy = -1; oy <= 1; oy++) {
+              for (let oz = -1; oz <= 1; oz++) {
+                for (let ox = -1; ox <= 1; ox++) {
+                  const li = ((y + oy - (y0 - 1)) * sz + (z + oz - (z0 - 1))) * sx + (x + ox - (x0 - 1));
+                  if (copyGrid[li] > maxN) maxN = copyGrid[li];
+                }
+              }
+            }
+            if (maxN >= 128) {
+              const next = Math.min(255, curOcc + Math.round(falloff * strength * 110));
+              this.occupancy[i] = next;
+              if (curMat === AIR_ID && next > 0) this.material[i] = chosenMat;
+            }
+          } else if (tool === 'noise') {
+            if (curMat === WATER_ID) continue;
+            const n = fbm2D(x * 0.22, z * 0.22, 3, 777);
+            const delta = Math.round(n * falloff * strength * 145);
+            const next = Math.max(0, Math.min(255, curOcc + delta));
+            this.occupancy[i] = next;
+            if (next === 0) this.material[i] = AIR_ID;
+            else if (curMat === AIR_ID) this.material[i] = chosenMat;
+          } else if (tool === 'terrace') {
+            if (curMat === WATER_ID) continue;
+            const stepV = 3; // 12-stud terrace steps
+            const snappedY = Math.round(cy / stepV) * stepV;
+            const desired = y < snappedY ? 255 : y > snappedY ? 0 : 180;
+            const next = Math.round(curOcc + (desired - curOcc) * falloff * strength * 0.72);
+            this.occupancy[i] = next;
+            if (next === 0) this.material[i] = AIR_ID;
+            else if (curMat === AIR_ID) this.material[i] = chosenMat;
           } else if (tool === 'flatten') {
             if (curMat === WATER_ID) continue;
             const desired = y < targetVy - 0.5 ? 255 : y > targetVy + 0.5 ? 0 : Math.round((targetVy + 0.5 - y) * 255);
@@ -510,25 +855,23 @@ export class VoxelTerrain {
             const next = Math.round(curOcc + (desired - curOcc) * blend);
             this.occupancy[i] = next;
             if (next === 0) this.material[i] = AIR_ID;
-            else if (curMat === AIR_ID) this.material[i] = materialId;
+            else if (curMat === AIR_ID) this.material[i] = chosenMat;
           } else if (tool === 'paint') {
-            if (materialId === WATER_ID) {
+            if (chosenMat === WATER_ID) {
               if (curOcc < 128 || curMat === WATER_ID) {
                 this.occupancy[i] = Math.min(255, curOcc + Math.round(falloff * strength * 140));
                 this.material[i] = WATER_ID;
               }
             } else if (curOcc > 40 && curMat !== WATER_ID) {
-              this.material[i] = materialId;
+              this.material[i] = chosenMat;
             }
           } else if (tool === 'grass') {
             if (curOcc > 40 && curMat !== WATER_ID) {
               if (grassErase) {
-                this.grassMap[i] = 1; // explicitly cleared
+                this.grassMap[i] = 1;
               } else {
-                // Encode grassLength 0.1..1.5 into 2..255
                 const norm = Math.max(0, Math.min(1, (grassLength - 0.1) / 1.4));
                 this.grassMap[i] = 2 + Math.round(norm * 253);
-                // Ensure surface looks grassy if painting grass patch on dirt/ground
                 if (curMat === 3 || curMat === 4) this.material[i] = 1;
               }
             }
@@ -537,7 +880,64 @@ export class VoxelTerrain {
       }
     }
 
+    this.markEditedBox(x0, z0, x1, z1);
+    this.markEditedBox(x0, z0, x1, z1);
     this.markBoxDirty(x0, z0, x1, z1);
+    this.rebuildDirtyChunks();
+  }
+
+  // Ramp brush: creates a smooth sloped ramp connecting world startPt to endPt
+  applyRamp(startPt, endPt, radius = 16, materialId = 1) {
+    this.pushUndo();
+    const [sx, sy, sz] = this.worldToVoxel(startPt.x, startPt.y, startPt.z);
+    const [ex, ey, ez] = this.worldToVoxel(endPt.x, endPt.y, endPt.z);
+    const rVox = Math.max(1.5, radius / VOXEL_SIZE);
+
+    const vxLen = ex - sx;
+    const vzLen = ez - sz;
+    const segLenSq = vxLen * vxLen + vzLen * vzLen;
+    if (segLenSq < 0.5) return;
+
+    const minX = Math.max(2, Math.floor(Math.min(sx, ex) - rVox - 1));
+    const maxX = Math.min(this.nx - 3, Math.ceil(Math.max(sx, ex) + rVox + 1));
+    const minZ = Math.max(2, Math.floor(Math.min(sz, ez) - rVox - 1));
+    const maxZ = Math.min(this.nz - 3, Math.ceil(Math.max(sz, ez) + rVox + 1));
+
+    for (let z = minZ; z <= maxZ; z++) {
+      for (let x = minX; x <= maxX; x++) {
+        const t = Math.max(0, Math.min(1, ((x - sx) * vxLen + (z - sz) * vzLen) / segLenSq));
+        const px = sx + vxLen * t;
+        const pz = sz + vzLen * t;
+        const distXZ = Math.hypot(x - px, z - pz);
+        if (distXZ > rVox) continue;
+
+        const targetY = sy + (ey - sy) * t;
+        const topY = Math.floor(targetY);
+        const frac = targetY - topY;
+        const blend = 1.0 - Math.pow(distXZ / rVox, 2);
+
+        for (let y = 1; y < this.ny - 1; y++) {
+          const i = this.idx(x, y, z);
+          if (y < topY) {
+            if (this.occupancy[i] < 255) {
+              this.occupancy[i] = Math.max(this.occupancy[i], Math.round(255 * blend));
+              this.material[i] = materialId;
+            }
+          } else if (y === topY) {
+            const desired = Math.round(128 + frac * 127);
+            this.occupancy[i] = Math.round(this.occupancy[i] + (desired - this.occupancy[i]) * blend);
+            if (this.occupancy[i] > 0) this.material[i] = materialId;
+          } else if (y > topY && y <= topY + 4 && distXZ < rVox * 0.85) {
+            // Clear overhang directly above ramp surface
+            this.occupancy[i] = Math.round(this.occupancy[i] * (1.0 - blend));
+            if (this.occupancy[i] === 0) this.material[i] = AIR_ID;
+          }
+        }
+      }
+    }
+
+    this.markEditedBox(minX, minZ, maxX, maxZ);
+    this.markBoxDirty(minX, minZ, maxX, maxZ);
     this.rebuildDirtyChunks();
   }
 
@@ -643,6 +1043,7 @@ export class VoxelTerrain {
       }
     }
 
+    this.markEditedBox(x0, z0, x1, z1);
     this.markBoxDirty(x0, z0, x1, z1);
     this.rebuildDirtyChunks();
   }
@@ -1149,6 +1550,7 @@ export class VoxelTerrain {
         }
       }
     }
+    this.markEditedBox(x0, z0, x1, z1);
     this.markBoxDirty(x0, z0, x1, z1);
     this.rebuildDirtyChunks();
   }
@@ -1165,6 +1567,7 @@ export class VoxelTerrain {
         }
       }
     }
+    this.markEditedBox(x0, z0, x1, z1);
     this.markBoxDirty(x0, z0, x1, z1);
     this.rebuildDirtyChunks();
   }
