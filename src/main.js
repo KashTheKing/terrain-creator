@@ -8,7 +8,9 @@ import {
   exportColormapPNG,
   exportOBJAndMTL,
   exportRobloxLuauScript,
+  exportRegionOBJ,
 } from './exporters.js';
+import { createTerrainBridge } from './bridge.js';
 
 // ---------- App State ----------
 const state = {
@@ -328,7 +330,7 @@ function updateCursorAt(clientX, clientY) {
   lastHitPoint = hit.point;
   lastHitNormal = hit.normal;
 
-  cursorGroup.visible = !state.placingKash && state.tab !== 'world';
+  cursorGroup.visible = !state.placingKash && state.tab !== 'world' && state.tab !== 'select';
   cursorGroup.position.copy(hit.point);
   if (state.tab === 'shapes') {
     cursorGroup.rotation.set(0, (state.shapeRotDeg * Math.PI) / 180, 0);
@@ -353,6 +355,196 @@ function doSculptStep(hit) {
     grassErase: state.grassErase,
   });
 }
+
+// ---------- 3D Region Selection & Mesh-Like Preview ----------
+const selectionGroup = new THREE.Group();
+scene.add(selectionGroup);
+
+const selBoxMat = new THREE.LineBasicMaterial({ color: '#335fff' });
+let selBoxLines = null;
+let selPreviewMesh = null;
+let activeRegion = null;
+let isSelectingBox = false;
+let selStartPt = null;
+const selTransform = { mx: 0, my: 0, mz: 0, sxz: 1, sy: 1, rot: 0 };
+
+const selInfoEl = document.getElementById('sel-info');
+const inpSelMx = document.getElementById('inp-sel-mx');
+const inpSelMy = document.getElementById('inp-sel-my');
+const inpSelMz = document.getElementById('inp-sel-mz');
+const inpSelSxz = document.getElementById('inp-sel-sxz');
+const inpSelSy = document.getElementById('inp-sel-sy');
+const inpSelRot = document.getElementById('inp-sel-rot');
+const outSelMx = document.getElementById('out-sel-mx');
+const outSelMy = document.getElementById('out-sel-my');
+const outSelMz = document.getElementById('out-sel-mz');
+const outSelSxz = document.getElementById('out-sel-sxz');
+const outSelSy = document.getElementById('out-sel-sy');
+const outSelRot = document.getElementById('out-sel-rot');
+
+function resetSelectionSliders() {
+  selTransform.mx = 0; selTransform.my = 0; selTransform.mz = 0;
+  selTransform.sxz = 1; selTransform.sy = 1; selTransform.rot = 0;
+  inpSelMx.value = '0'; outSelMx.textContent = '0';
+  inpSelMy.value = '0'; outSelMy.textContent = '0';
+  inpSelMz.value = '0'; outSelMz.textContent = '0';
+  inpSelSxz.value = '1'; outSelSxz.textContent = '1.00x';
+  inpSelSy.value = '1'; outSelSy.textContent = '1.00x';
+  inpSelRot.value = '0'; outSelRot.textContent = '0 deg';
+}
+
+function clearSelection() {
+  if (selBoxLines) {
+    selectionGroup.remove(selBoxLines);
+    selBoxLines.geometry.dispose();
+    selBoxLines = null;
+  }
+  if (selPreviewMesh) {
+    selectionGroup.remove(selPreviewMesh);
+    selPreviewMesh.geometry.dispose();
+    selPreviewMesh = null;
+  }
+  activeRegion = null;
+  resetSelectionSliders();
+  selInfoEl.textContent = 'Drag on the terrain to select a 3D area and transform it like a mesh.';
+}
+
+function updateSelectionBoxVisual(minPt, maxPt) {
+  if (selBoxLines) {
+    selectionGroup.remove(selBoxLines);
+    selBoxLines.geometry.dispose();
+  }
+  const sx = Math.max(4, Math.abs(maxPt[0] - minPt[0]));
+  const sy = Math.max(4, Math.abs(maxPt[1] - minPt[1]));
+  const sz = Math.max(4, Math.abs(maxPt[2] - minPt[2]));
+  const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(sx, sy, sz));
+  selBoxLines = new THREE.LineSegments(edges, selBoxMat);
+  selBoxLines.position.set(
+    (minPt[0] + maxPt[0]) * 0.5,
+    (minPt[1] + maxPt[1]) * 0.5,
+    (minPt[2] + maxPt[2]) * 0.5
+  );
+  selectionGroup.add(selBoxLines);
+}
+
+function updateSelectionPreviewTransform() {
+  if (!activeRegion) return;
+  const [cx, cy, cz] = activeRegion.centerWorld;
+  const px = cx + selTransform.mx;
+  const py = cy + selTransform.my;
+  const pz = cz + selTransform.mz;
+  const rotRad = (selTransform.rot * Math.PI) / 180;
+
+  if (selBoxLines) {
+    selBoxLines.position.set(px, py, pz);
+    selBoxLines.scale.set(selTransform.sxz, selTransform.sy, selTransform.sxz);
+    selBoxLines.rotation.set(0, rotRad, 0);
+  }
+  if (selPreviewMesh) {
+    selPreviewMesh.position.set(px, py, pz);
+    selPreviewMesh.scale.set(selTransform.sxz, selTransform.sy, selTransform.sxz);
+    selPreviewMesh.rotation.set(0, rotRad, 0);
+    const transformed =
+      selTransform.mx !== 0 || selTransform.my !== 0 || selTransform.mz !== 0 ||
+      selTransform.sxz !== 1 || selTransform.sy !== 1 || selTransform.rot !== 0;
+    selPreviewMesh.visible = transformed;
+  }
+}
+
+function selectWorldRegion(minPt, maxPt) {
+  clearSelection();
+  activeRegion = terrain.extractRegion({ min: minPt, max: maxPt });
+  updateSelectionBoxVisual(
+    [
+      activeRegion.centerWorld[0] - activeRegion.sizeWorld[0] * 0.5,
+      activeRegion.centerWorld[1] - activeRegion.sizeWorld[1] * 0.5,
+      activeRegion.centerWorld[2] - activeRegion.sizeWorld[2] * 0.5,
+    ],
+    [
+      activeRegion.centerWorld[0] + activeRegion.sizeWorld[0] * 0.5,
+      activeRegion.centerWorld[1] + activeRegion.sizeWorld[1] * 0.5,
+      activeRegion.centerWorld[2] + activeRegion.sizeWorld[2] * 0.5,
+    ]
+  );
+  if (activeRegion.previewGeometry) {
+    const previewMat = new THREE.MeshStandardMaterial({
+      color: '#5a82ff',
+      roughness: 0.6,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.72,
+    });
+    selPreviewMesh = new THREE.Mesh(activeRegion.previewGeometry.clone(), previewMat);
+    selPreviewMesh.visible = false;
+    selectionGroup.add(selPreviewMesh);
+  }
+  updateSelectionPreviewTransform();
+  const [sw, sh, sd] = activeRegion.sizeWorld;
+  selInfoEl.textContent = `Selected ${sw} x ${sh} x ${sd} studs. Transform below or Duplicate / Delete.`;
+}
+
+function bindSelSlider(inp, out, key, fmt) {
+  inp.addEventListener('input', () => {
+    selTransform[key] = Number(inp.value);
+    out.textContent = fmt(selTransform[key]);
+    updateSelectionPreviewTransform();
+  });
+}
+bindSelSlider(inpSelMx, outSelMx, 'mx', (v) => String(v));
+bindSelSlider(inpSelMy, outSelMy, 'my', (v) => String(v));
+bindSelSlider(inpSelMz, outSelMz, 'mz', (v) => String(v));
+bindSelSlider(inpSelSxz, outSelSxz, 'sxz', (v) => `${v.toFixed(2)}x`);
+bindSelSlider(inpSelSy, outSelSy, 'sy', (v) => `${v.toFixed(2)}x`);
+bindSelSlider(inpSelRot, outSelRot, 'rot', (v) => `${v} deg`);
+
+document.getElementById('btn-sel-clear').addEventListener('click', () => {
+  clearSelection();
+  showToast('Selection cleared');
+});
+
+document.getElementById('btn-sel-apply').addEventListener('click', () => {
+  if (!activeRegion) { showToast('Drag on terrain to select an area first'); return; }
+  terrain.commitRegion(activeRegion, {
+    offset: [selTransform.mx, selTransform.my, selTransform.mz],
+    scale: [selTransform.sxz, selTransform.sy, selTransform.sxz],
+    rotationYDeg: selTransform.rot,
+    duplicate: false,
+  });
+  clearSelection();
+  showToast('Applied region transform');
+});
+
+document.getElementById('btn-sel-dup').addEventListener('click', () => {
+  if (!activeRegion) { showToast('Drag on terrain to select an area first'); return; }
+  terrain.commitRegion(activeRegion, {
+    offset: [selTransform.mx, selTransform.my, selTransform.mz],
+    scale: [selTransform.sxz, selTransform.sy, selTransform.sxz],
+    rotationYDeg: selTransform.rot,
+    duplicate: true,
+  });
+  clearSelection();
+  showToast('Duplicated region');
+});
+
+document.getElementById('btn-sel-delete').addEventListener('click', () => {
+  if (!activeRegion) { showToast('No region selected'); return; }
+  terrain.deleteRegion(activeRegion);
+  clearSelection();
+  showToast('Deleted selected terrain');
+});
+
+document.getElementById('btn-sel-fill').addEventListener('click', () => {
+  if (!activeRegion) { showToast('No region selected'); return; }
+  terrain.fillRegion(activeRegion, state.materialId);
+  clearSelection();
+  showToast('Filled selected region');
+});
+
+document.getElementById('btn-sel-obj').addEventListener('click', () => {
+  if (!activeRegion) { showToast('No region selected'); return; }
+  exportRegionOBJ(activeRegion);
+  showToast('Exported selected region OBJ + MTL');
+});
 
 renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -382,6 +574,14 @@ renderer.domElement.addEventListener('pointerdown', async (e) => {
     state.placingKash = false;
     document.getElementById('btn-kash-place').classList.remove('active-toggle');
     showToast('Placed KashTheKing on terrain');
+    return;
+  }
+
+  // Select 3D Region drag start
+  if (state.tab === 'select') {
+    isSelectingBox = true;
+    selStartPt = hit.point.clone();
+    updateSelectionBoxVisual([hit.point.x - 4, 4, hit.point.z - 4], [hit.point.x + 4, terrain.getWorldDimensions().height - 4, hit.point.z + 4]);
     return;
   }
 
@@ -434,6 +634,14 @@ window.addEventListener('pointermove', (e) => {
   }
 
   const hit = updateCursorAt(e.clientX, e.clientY);
+  if (isSelectingBox && hit && selStartPt) {
+    const h = terrain.getWorldDimensions().height;
+    updateSelectionBoxVisual(
+      [Math.min(selStartPt.x, hit.point.x), 4, Math.min(selStartPt.z, hit.point.z)],
+      [Math.max(selStartPt.x, hit.point.x), h - 4, Math.max(selStartPt.z, hit.point.z)]
+    );
+    return;
+  }
   if (isSculpting && hit) {
     const now = performance.now();
     if (now - lastSculptTime >= 28) {
@@ -444,6 +652,21 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerup', () => {
+  if (isSelectingBox && selStartPt && lastHitPoint) {
+    const h = terrain.getWorldDimensions().height;
+    const minX = Math.min(selStartPt.x, lastHitPoint.x);
+    const maxX = Math.max(selStartPt.x, lastHitPoint.x);
+    const minZ = Math.min(selStartPt.z, lastHitPoint.z);
+    const maxZ = Math.max(selStartPt.z, lastHitPoint.z);
+    if (maxX - minX >= 4 && maxZ - minZ >= 4) {
+      selectWorldRegion([minX, 4, minZ], [maxX, h - 4, maxZ]);
+      showToast('Selected terrain region');
+    } else {
+      clearSelection();
+    }
+  }
+  isSelectingBox = false;
+  selStartPt = null;
   isSculpting = false;
   camState.orbiting = false;
   camState.panning = false;
@@ -809,6 +1032,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (e.key === 'Escape' && activeRegion) {
+    clearSelection();
+    showToast('Selection cleared');
+    return;
+  }
+
   camState.keys.add(e.key.toLowerCase());
 });
 
@@ -856,3 +1085,130 @@ function animate() {
 }
 
 animate();
+
+// ---------- MCP Connector Bridge ----------
+createTerrainBridge({
+  terrain_status: () => ({
+    dimensionsStuds: terrain.getWorldDimensions(),
+    voxels: { nx: terrain.nx, ny: terrain.ny, nz: terrain.nz },
+    tab: state.tab,
+    tool: state.tool,
+    materialId: state.materialId,
+    waterLevel: state.waterLevel,
+    grassEnabled: state.grassEnabled,
+    grassLength: state.grassLength,
+    windSpeed: state.windSpeed,
+    windAngleDeg: state.windAngleDeg,
+    lighting: state.lighting,
+    kashVisible: kash.isVisible(),
+    kashPosition: kash.isVisible() ? [kash.position.x, kash.position.y, kash.position.z] : null,
+    selection: activeRegion ? { center: activeRegion.centerWorld, size: activeRegion.sizeWorld } : null,
+  }),
+  generate_preset: ({ preset, seed }) => {
+    terrain.pushUndo();
+    terrain.generatePreset(preset, seed);
+    return `Generated ${preset}`;
+  },
+  resize_terrain: ({ nx, ny, nz }) => {
+    terrain.resize(nx, ny, nz, true);
+    rebuildBoundsGrid(terrain.getWorldDimensions());
+    updateDimsDisplay();
+    return `Resized to ${nx * 4} x ${ny * 4} x ${nz * 4} studs`;
+  },
+  sculpt_brush: ({ tool, center, radius = 20, strength = 0.7, shape = 'sphere', materialId = state.materialId, grassLength = 0.8, grassErase = false }) => {
+    terrain.pushUndo();
+    terrain.applyBrush({
+      tool,
+      center: new THREE.Vector3(center[0], center[1], center[2]),
+      normal: new THREE.Vector3(0, 1, 0),
+      radius,
+      strength,
+      shape,
+      materialId,
+      flattenY: center[1],
+      grassLength,
+      grassErase,
+    });
+    return `Applied ${tool} brush at [${center.join(', ')}]`;
+  },
+  stamp_shape: ({ shape, center, size = 48, height = 44, rotationYDeg = 0, mode = 'add', materialId = state.materialId }) => {
+    terrain.stampShape({
+      shape,
+      center: new THREE.Vector3(center[0], center[1], center[2]),
+      size,
+      height,
+      rotationY: (rotationYDeg * Math.PI) / 180,
+      mode,
+      materialId,
+    });
+    return `${mode === 'carve' ? 'Carved' : 'Stamped'} ${shape} at [${center.join(', ')}]`;
+  },
+  select_region: ({ min, max }) => {
+    selectWorldRegion(min, max);
+    return { center: activeRegion.centerWorld, size: activeRegion.sizeWorld };
+  },
+  transform_selection: ({ action, offset = [0, 0, 0], scale = [1, 1, 1], rotationYDeg = 0, materialId = state.materialId }) => {
+    if (action === 'clear') { clearSelection(); return 'Cleared selection'; }
+    if (!activeRegion) throw new Error('No active selection. Call select_region first.');
+    if (action === 'delete') { terrain.deleteRegion(activeRegion); clearSelection(); return 'Deleted region'; }
+    if (action === 'fill') { terrain.fillRegion(activeRegion, materialId); clearSelection(); return 'Filled region'; }
+    if (action === 'move' || action === 'duplicate') {
+      terrain.commitRegion(activeRegion, { offset, scale, rotationYDeg, duplicate: action === 'duplicate' });
+      clearSelection();
+      return `${action === 'duplicate' ? 'Duplicated' : 'Moved'} selection`;
+    }
+    throw new Error(`Unknown action "${action}"`);
+  },
+  set_world: ({ waterLevel, fillWater, clearWater, grassEnabled, grassLength, windSpeed, windAngleDeg, lighting }) => {
+    if (waterLevel !== undefined) { state.waterLevel = waterLevel; inpWaterLevel.value = String(waterLevel); outWaterLevel.textContent = String(waterLevel); }
+    if (fillWater) terrain.fillWaterLevel(state.waterLevel);
+    if (clearWater) terrain.clearWater();
+    if (grassEnabled !== undefined) { state.grassEnabled = grassEnabled; chkGrassEnabled.checked = grassEnabled; grassSystem.setEnabled(grassEnabled); }
+    if (grassLength !== undefined) { state.grassLength = grassLength; inpGlobalGrass.value = String(grassLength); outGlobalGrass.textContent = grassLength.toFixed(2); grassSystem.setGlobalGrassLength(grassLength); }
+    if (windSpeed !== undefined) { inpWindSpeed.value = String(windSpeed); syncWind(); }
+    if (windAngleDeg !== undefined) { inpWindDir.value = String(windAngleDeg); syncWind(); }
+    if (lighting) applyLighting(lighting);
+    return 'Updated world settings';
+  },
+  place_kash: async ({ visible = true, position }) => {
+    if (!visible) { kash.hide(); return 'Hidden KashTheKing'; }
+    const pt = position
+      ? { x: position[0], y: position[1] ?? terrain.getSurfaceHeightAt(position[0], position[2]), z: position[2] }
+      : terrain.findDryLandPoint();
+    await kash.showAt(pt.x, pt.y, pt.z);
+    btnKashToggle.classList.add('active-toggle');
+    btnKashPlace.classList.remove('hidden');
+    return `Placed KashTheKing at [${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}, ${pt.z.toFixed(1)}]`;
+  },
+  set_camera: ({ target, yaw, pitch, distance }) => {
+    if (target) camState.target.set(target[0], target[1], target[2]);
+    if (yaw !== undefined) camState.yaw = yaw;
+    if (pitch !== undefined) camState.pitch = pitch;
+    if (distance !== undefined) camState.distance = distance;
+    updateCameraTransform();
+    return 'Updated camera';
+  },
+  screenshot: () => {
+    renderer.render(scene, camera);
+    const dataUrl = renderer.domElement.toDataURL('image/jpeg', 0.88);
+    return { image: dataUrl.replace(/^data:image\/jpeg;base64,/, '') };
+  },
+  export_files: async ({ heightmap = true, colormap = true, obj = false, lua = true, includeWater = true }) => {
+    const saved = [];
+    if (heightmap) { await exportHeightmapPNG(terrain); saved.push('roblox_heightmap.png'); }
+    if (colormap) { await exportColormapPNG(terrain); saved.push('roblox_colormap.png'); }
+    if (obj) { exportOBJAndMTL(terrain, { includeWater }); saved.push('roblox_terrain.obj', 'roblox_terrain.mtl'); }
+    if (lua) {
+      exportRobloxLuauScript(terrain, {
+        grassEnabled: state.grassEnabled,
+        grassLength: state.grassLength,
+        windSpeed: state.windSpeed,
+        windAngleDeg: state.windAngleDeg,
+      });
+      saved.push('import_roblox_terrain.lua');
+    }
+    return { exported: saved };
+  },
+  undo: () => (terrain.undo() ? 'Undone' : 'Nothing to undo'),
+  redo: () => (terrain.redo() ? 'Redone' : 'Nothing to redo'),
+});

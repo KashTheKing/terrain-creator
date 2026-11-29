@@ -257,3 +257,56 @@ export function exportRobloxLuauScript(terrain, envState, filename = 'import_rob
 
   downloadBlob(new Blob([lines.join('\n')], { type: 'text/plain' }), filename);
 }
+
+// 5. Export ONLY a selected 3D region as standalone OBJ + MTL mesh
+export function exportRegionOBJ(region, baseName = 'roblox_selection_mesh') {
+  if (!region || !region.previewGeometry) return;
+  const geom = region.previewGeometry;
+  const pos = geom.getAttribute('position');
+  const norm = geom.getAttribute('normal');
+  const matIds = geom.getAttribute('aMatIds');
+  if (!pos) return;
+
+  const mtlLines = ['# Roblox Terrain Selection Mesh MTL'];
+  for (const m of ROBLOX_MATERIALS) {
+    mtlLines.push(`newmtl ${m.name}`);
+    mtlLines.push(`Kd ${(m.rgb[0] / 255).toFixed(4)} ${(m.rgb[1] / 255).toFixed(4)} ${(m.rgb[2] / 255).toFixed(4)}`);
+    mtlLines.push(`Ks 0.08 0.08 0.08`);
+    mtlLines.push(`Ns 24.0`);
+    mtlLines.push('');
+  }
+
+  const vertices = [];
+  const normals = [];
+  const matTris = new Map();
+  let vOffset = 1;
+
+  for (let i = 0; i < pos.count; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const idx = i + k;
+      vertices.push(`v ${pos.getX(idx).toFixed(3)} ${pos.getY(idx).toFixed(3)} ${pos.getZ(idx).toFixed(3)}`);
+      normals.push(`vn ${norm.getX(idx).toFixed(3)} ${norm.getY(idx).toFixed(3)} ${norm.getZ(idx).toFixed(3)}`);
+    }
+    const id = matIds ? Math.round(matIds.getX(i)) + 1 : 1;
+    const matName = getMaterialById(id).name;
+    if (!matTris.has(matName)) matTris.set(matName, []);
+    matTris.get(matName).push(`f ${vOffset}//${vOffset} ${vOffset + 1}//${vOffset + 1} ${vOffset + 2}//${vOffset + 2}`);
+    vOffset += 3;
+  }
+
+  const objParts = [
+    `# Roblox Terrain Selection Mesh OBJ (1 unit = 1 stud)`,
+    `mtllib ${baseName}.mtl`,
+    `o SelectionMesh`,
+    vertices.join('\n'),
+    normals.join('\n'),
+  ];
+  for (const [matName, faces] of matTris.entries()) {
+    objParts.push(`g ${matName}`);
+    objParts.push(`usemtl ${matName}`);
+    objParts.push(faces.join('\n'));
+  }
+
+  downloadBlob(new Blob([objParts.join('\n')], { type: 'text/plain' }), `${baseName}.obj`);
+  downloadBlob(new Blob([mtlLines.join('\n')], { type: 'text/plain' }), `${baseName}.mtl`);
+}

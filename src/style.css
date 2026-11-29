@@ -249,7 +249,7 @@ kbd {
 
 .tab-bar {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 2px;
   padding: 6px;
   background: var(--widget-head);
@@ -258,11 +258,12 @@ kbd {
 
 .tab-btn {
   height: 30px;
-  padding: 0 6px;
+  padding: 0 4px;
+  gap: 4px;
   background: transparent;
   border-color: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .tab-btn:hover {

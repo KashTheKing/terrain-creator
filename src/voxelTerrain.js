@@ -1000,4 +1000,172 @@ export class VoxelTerrain {
   setWireframe(enabled) {
     this.solidMaterial.wireframe = enabled;
   }
+
+  // ---------- 3D Region Selection & Mesh-Like Transform ----------
+  // Extract a snapshot of voxels inside a world-space box { min: [x,y,z], max: [x,y,z] }
+  extractRegion(box) {
+    const [vx0f, vy0f, vz0f] = this.worldToVoxel(box.min[0], box.min[1], box.min[2]);
+    const [vx1f, vy1f, vz1f] = this.worldToVoxel(box.max[0], box.max[1], box.max[2]);
+    const x0 = Math.max(1, Math.min(this.nx - 2, Math.floor(Math.min(vx0f, vx1f))));
+    const x1 = Math.max(1, Math.min(this.nx - 2, Math.ceil(Math.max(vx0f, vx1f))));
+    const y0 = Math.max(1, Math.min(this.ny - 2, Math.floor(Math.min(vy0f, vy1f))));
+    const y1 = Math.max(1, Math.min(this.ny - 2, Math.ceil(Math.max(vy0f, vy1f))));
+    const z0 = Math.max(1, Math.min(this.nz - 2, Math.floor(Math.min(vz0f, vz1f))));
+    const z1 = Math.max(1, Math.min(this.nz - 2, Math.ceil(Math.max(vz0f, vz1f))));
+
+    const sx = Math.max(1, x1 - x0 + 1);
+    const sy = Math.max(1, y1 - y0 + 1);
+    const sz = Math.max(1, z1 - z0 + 1);
+    const occ = new Uint8Array(sx * sy * sz);
+    const mat = new Uint8Array(sx * sy * sz);
+    const grass = new Uint8Array(sx * sy * sz);
+
+    for (let y = 0; y < sy; y++) {
+      for (let z = 0; z < sz; z++) {
+        for (let x = 0; x < sx; x++) {
+          const gi = this.idx(x0 + x, y0 + y, z0 + z);
+          const li = (y * sz + z) * sx + x;
+          occ[li] = this.occupancy[gi];
+          mat[li] = this.material[gi];
+          grass[li] = this.grassMap[gi];
+        }
+      }
+    }
+
+    // Also build a standalone preview Three.js BufferGeometry of the selected region
+    const geom = this.meshRegionSurfaceNets(x0, z0, x1 + 1, this.ny - 1, z1 + 1, false, null);
+    const [cxW, cyW, czW] = this.voxelToWorld((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+    if (geom) {
+      geom.translate(-cxW, -cyW, -czW);
+      geom.computeBoundingSphere();
+    }
+
+    return {
+      x0, y0, z0, x1, y1, z1,
+      sx, sy, sz,
+      centerWorld: [cxW, cyW, czW],
+      sizeWorld: [sx * VOXEL_SIZE, sy * VOXEL_SIZE, sz * VOXEL_SIZE],
+      occ, mat, grass,
+      previewGeometry: geom,
+    };
+  }
+
+  // Commit a transformed region snapshot back into the voxel grid (Move or Duplicate)
+  commitRegion(region, {
+    offset = [0, 0, 0],
+    scale = [1, 1, 1],
+    rotationYDeg = 0,
+    duplicate = false,
+  } = {}) {
+    this.pushUndo();
+
+    const { x0, y0, z0, x1, y1, z1, sx, sy, sz, occ, mat, grass } = region;
+
+    // If moving (not duplicating), clear the original source box first
+    if (!duplicate) {
+      for (let y = y0; y <= y1; y++) {
+        for (let z = z0; z <= z1; z++) {
+          for (let x = x0; x <= x1; x++) {
+            const gi = this.idx(x, y, z);
+            this.occupancy[gi] = 0;
+            this.material[gi] = AIR_ID;
+            this.grassMap[gi] = 0;
+          }
+        }
+      }
+    }
+
+    const srcCx = (x0 + x1) * 0.5;
+    const srcCy = (y0 + y1) * 0.5;
+    const srcCz = (z0 + z1) * 0.5;
+
+    const dstCx = srcCx + offset[0] / VOXEL_SIZE;
+    const dstCy = srcCy + offset[1] / VOXEL_SIZE;
+    const dstCz = srcCz + offset[2] / VOXEL_SIZE;
+
+    const scaleX = Math.max(0.2, scale[0]);
+    const scaleY = Math.max(0.2, scale[1]);
+    const scaleZ = Math.max(0.2, scale[2]);
+    const rad = (rotationYDeg * Math.PI) / 180;
+    const cosR = Math.cos(-rad);
+    const sinR = Math.sin(-rad);
+
+    const halfX = (sx * 0.5) * scaleX;
+    const halfY = (sy * 0.5) * scaleY;
+    const halfZ = (sz * 0.5) * scaleZ;
+    const boundXZ = Math.ceil(Math.hypot(halfX, halfZ)) + 2;
+    const boundY = Math.ceil(halfY) + 2;
+
+    const dx0 = Math.max(2, Math.floor(dstCx - boundXZ));
+    const dx1 = Math.min(this.nx - 3, Math.ceil(dstCx + boundXZ));
+    const dy0 = Math.max(1, Math.floor(dstCy - boundY));
+    const dy1 = Math.min(this.ny - 2, Math.ceil(dstCy + boundY));
+    const dz0 = Math.max(2, Math.floor(dstCz - boundXZ));
+    const dz1 = Math.min(this.nz - 3, Math.ceil(dstCz + boundXZ));
+
+    for (let y = dy0; y <= dy1; y++) {
+      const ly = (y - dstCy) / scaleY + sy * 0.5;
+      const iy = Math.round(ly);
+      if (iy < 0 || iy >= sy) continue;
+
+      for (let z = dz0; z <= dz1; z++) {
+        for (let x = dx0; x <= dx1; x++) {
+          const rx = x - dstCx;
+          const rz = z - dstCz;
+          const ux = (rx * cosR - rz * sinR) / scaleX + sx * 0.5;
+          const uz = (rx * sinR + rz * cosR) / scaleZ + sz * 0.5;
+          const ix = Math.round(ux);
+          const iz = Math.round(uz);
+          if (ix < 0 || ix >= sx || iz < 0 || iz >= sz) continue;
+
+          const li = (iy * sz + iz) * sx + ix;
+          const o = occ[li];
+          if (o > 0) {
+            const gi = this.idx(x, y, z);
+            if (o > this.occupancy[gi] || !duplicate) {
+              this.occupancy[gi] = o;
+              this.material[gi] = mat[li];
+              this.grassMap[gi] = grass[li];
+            }
+          }
+        }
+      }
+    }
+
+    this.markBoxDirty(Math.min(x0, dx0), Math.min(z0, dz0), Math.max(x1, dx1), Math.max(z1, dz1));
+    this.rebuildDirtyChunks();
+  }
+
+  deleteRegion(region) {
+    this.pushUndo();
+    const { x0, y0, z0, x1, y1, z1 } = region;
+    for (let y = y0; y <= y1; y++) {
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          const gi = this.idx(x, y, z);
+          this.occupancy[gi] = 0;
+          this.material[gi] = AIR_ID;
+          this.grassMap[gi] = 0;
+        }
+      }
+    }
+    this.markBoxDirty(x0, z0, x1, z1);
+    this.rebuildDirtyChunks();
+  }
+
+  fillRegion(region, materialId) {
+    this.pushUndo();
+    const { x0, y0, z0, x1, y1, z1 } = region;
+    for (let y = y0; y <= y1; y++) {
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          const gi = this.idx(x, y, z);
+          this.occupancy[gi] = 255;
+          this.material[gi] = materialId;
+        }
+      }
+    }
+    this.markBoxDirty(x0, z0, x1, z1);
+    this.rebuildDirtyChunks();
+  }
 }

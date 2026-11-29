@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "roblox-terrain-creator": {
+      "command": "node",
+      "args": ["mcp/server.mjs"]
+    }
+  }
+}

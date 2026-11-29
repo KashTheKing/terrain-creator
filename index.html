@@ -66,6 +66,10 @@
             <img src="./icons/Tool.png" alt="" width="14" height="14" />
             <span>Sculpt</span>
           </button>
+          <button class="tab-btn" type="button" data-tab="select" role="tab" aria-selected="false">
+            <img src="./icons/Part.png" alt="" width="14" height="14" />
+            <span>Select</span>
+          </button>
           <button class="tab-btn" type="button" data-tab="shapes" role="tab" aria-selected="false">
             <img src="./icons/WedgePart.png" alt="" width="14" height="14" />
             <span>Shapes</span>
@@ -157,6 +161,64 @@
           <div class="section mat-section">
             <div class="section-head">Roblox Material</div>
             <div class="mat-grid" id="material-grid"></div>
+          </div>
+        </section>
+
+        <!-- SELECT REGION AS MESH TAB -->
+        <section class="tab-pane" id="tab-select">
+          <div class="section">
+            <div class="section-head">Region Selection</div>
+            <p class="hint-text" id="sel-info">Drag on the terrain to select a 3D area and transform it like a mesh.</p>
+            <div class="btn-row">
+              <button id="btn-sel-clear" type="button">Clear (Esc)</button>
+              <button id="btn-sel-delete" type="button" class="danger-btn">Delete Area</button>
+            </div>
+          </div>
+
+          <div class="section" id="sel-transform-section">
+            <div class="section-head">Mesh Transform</div>
+            <label class="slider-row">
+              <span>Move X</span>
+              <input id="inp-sel-mx" type="range" min="-200" max="200" step="4" value="0" />
+              <output id="out-sel-mx">0</output>
+            </label>
+            <label class="slider-row">
+              <span>Move Y</span>
+              <input id="inp-sel-my" type="range" min="-80" max="100" step="4" value="0" />
+              <output id="out-sel-my">0</output>
+            </label>
+            <label class="slider-row">
+              <span>Move Z</span>
+              <input id="inp-sel-mz" type="range" min="-200" max="200" step="4" value="0" />
+              <output id="out-sel-mz">0</output>
+            </label>
+            <label class="slider-row">
+              <span>Scale XZ</span>
+              <input id="inp-sel-sxz" type="range" min="0.25" max="2.5" step="0.05" value="1" />
+              <output id="out-sel-sxz">1.00x</output>
+            </label>
+            <label class="slider-row">
+              <span>Scale Y</span>
+              <input id="inp-sel-sy" type="range" min="0.25" max="2.5" step="0.05" value="1" />
+              <output id="out-sel-sy">1.00x</output>
+            </label>
+            <label class="slider-row">
+              <span>Rotate Y</span>
+              <input id="inp-sel-rot" type="range" min="0" max="360" step="15" value="0" />
+              <output id="out-sel-rot">0 deg</output>
+            </label>
+            <div class="btn-row">
+              <button id="btn-sel-apply" type="button" class="primary">Apply Move</button>
+              <button id="btn-sel-dup" type="button">Duplicate</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Region Actions</div>
+            <div class="btn-row">
+              <button id="btn-sel-fill" type="button">Fill Material</button>
+              <button id="btn-sel-obj" type="button">Export OBJ</button>
+            </div>
           </div>
         </section>
 
