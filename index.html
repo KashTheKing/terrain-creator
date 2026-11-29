@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Roblox Terrain Creator</title>
+  <link rel="icon" type="image/png" href="./icons/Terrain.png" />
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-icon" src="./icons/Terrain.png" alt="" width="16" height="16" />
+        <span>Terrain Creator</span>
+      </div>
+
+      <span class="sep"></span>
+
+      <div class="top-group">
+        <label class="inline-field" title="Voxel terrain size in Roblox studs">
+          <span>Size</span>
+          <select id="sel-terrain-size">
+            <option value="64,32,64">Medium (256 studs)</option>
+            <option value="128,40,128" selected>Large (512 studs)</option>
+            <option value="192,48,192">Huge (768 studs)</option>
+          </select>
+        </label>
+        <button id="btn-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+        <button id="btn-redo" type="button" title="Redo (Ctrl+Y)">Redo</button>
+      </div>
+
+      <span class="sep"></span>
+
+      <div class="top-group">
+        <button id="btn-kash-toggle" type="button" title="Show or hide KashTheKing for Roblox scale reference">
+          <img src="./icons/Humanoid.png" alt="" width="14" height="14" />
+          <span>KashTheKing</span>
+        </button>
+        <button id="btn-kash-place" type="button" class="hidden" title="Click on the terrain to move KashTheKing">
+          <img src="./icons/Part.png" alt="" width="14" height="14" />
+          <span>Move Kash</span>
+        </button>
+        <button id="btn-wireframe" type="button" title="Toggle wireframe overlay">
+          <img src="./icons/MeshPart.png" alt="" width="14" height="14" />
+          <span>Wireframe</span>
+        </button>
+      </div>
+
+      <div class="top-spacer"></div>
+
+      <div class="top-group">
+        <span id="status-dims" class="status-pill">512 x 160 x 512 studs</span>
+        <button id="btn-export" type="button" class="primary" title="Export terrain (Ctrl+S)">
+          <img src="./icons/Folder.png" alt="" width="14" height="14" />
+          <span>Export</span>
+          <kbd>Ctrl+S</kbd>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <nav class="tab-bar" role="tablist">
+          <button class="tab-btn active" type="button" data-tab="sculpt" role="tab" aria-selected="true">
+            <img src="./icons/Tool.png" alt="" width="14" height="14" />
+            <span>Sculpt</span>
+          </button>
+          <button class="tab-btn" type="button" data-tab="shapes" role="tab" aria-selected="false">
+            <img src="./icons/WedgePart.png" alt="" width="14" height="14" />
+            <span>Shapes</span>
+          </button>
+          <button class="tab-btn" type="button" data-tab="world" role="tab" aria-selected="false">
+            <img src="./icons/Sky.png" alt="" width="14" height="14" />
+            <span>World</span>
+          </button>
+        </nav>
+
+        <!-- SCULPT TAB -->
+        <section class="tab-pane active" id="tab-sculpt">
+          <div class="section">
+            <div class="section-head">Brush</div>
+            <div class="tool-grid" id="brush-grid">
+              <button type="button" class="tool-btn active" data-tool="add">
+                <img src="./icons/Terrain.png" alt="" width="14" height="14" />
+                <span>Add</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="subtract">
+                <img src="./icons/Part.png" alt="" width="14" height="14" />
+                <span>Subtract</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="cave">
+                <img src="./icons/WorldModel.png" alt="" width="14" height="14" />
+                <span>Cave</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="chisel">
+                <img src="./icons/WedgePart.png" alt="" width="14" height="14" />
+                <span>Chisel</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="smooth">
+                <img src="./icons/Sparkles.png" alt="" width="14" height="14" />
+                <span>Smooth</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="flatten">
+                <img src="./icons/Workspace.png" alt="" width="14" height="14" />
+                <span>Flatten</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="paint">
+                <img src="./icons/Decal.png" alt="" width="14" height="14" />
+                <span>Paint</span>
+              </button>
+              <button type="button" class="tool-btn" data-tool="grass">
+                <img src="./icons/Terrain.png" alt="" width="14" height="14" />
+                <span>Grass</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Settings</div>
+            <label class="slider-row">
+              <span>Size</span>
+              <input id="inp-brush-size" type="range" min="6" max="80" step="2" value="20" />
+              <output id="out-brush-size">20</output>
+            </label>
+            <label class="slider-row">
+              <span>Strength</span>
+              <input id="inp-brush-strength" type="range" min="0.1" max="1" step="0.05" value="0.65" />
+              <output id="out-brush-strength">65%</output>
+            </label>
+            <div class="seg-row">
+              <span class="seg-label">Tip</span>
+              <div class="seg-group" id="brush-shape-group">
+                <button type="button" class="seg-btn active" data-bshape="sphere">Sphere</button>
+                <button type="button" class="seg-btn" data-bshape="cube">Cube</button>
+                <button type="button" class="seg-btn" data-bshape="cylinder">Cylinder</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section hidden" id="grass-brush-section">
+            <div class="section-head">Grass Patch</div>
+            <label class="slider-row">
+              <span>Length</span>
+              <input id="inp-patch-grass" type="range" min="0.1" max="1.5" step="0.05" value="0.9" />
+              <output id="out-patch-grass">0.90</output>
+            </label>
+            <div class="seg-row">
+              <span class="seg-label">Action</span>
+              <div class="seg-group" id="grass-mode-group">
+                <button type="button" class="seg-btn active" data-gmode="paint">Add Patch</button>
+                <button type="button" class="seg-btn" data-gmode="erase">Clear Grass</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section mat-section">
+            <div class="section-head">Roblox Material</div>
+            <div class="mat-grid" id="material-grid"></div>
+          </div>
+        </section>
+
+        <!-- SHAPES TAB -->
+        <section class="tab-pane" id="tab-shapes">
+          <div class="section">
+            <div class="section-head">Stamp Shape</div>
+            <div class="tool-grid" id="shape-grid">
+              <button type="button" class="tool-btn active" data-shape="mountain">
+                <img src="./icons/Terrain.png" alt="" width="14" height="14" />
+                <span>Mountain</span>
+              </button>
+              <button type="button" class="tool-btn" data-shape="wedge">
+                <img src="./icons/WedgePart.png" alt="" width="14" height="14" />
+                <span>Wedge</span>
+              </button>
+              <button type="button" class="tool-btn" data-shape="torus">
+                <img src="./icons/MeshPart.png" alt="" width="14" height="14" />
+                <span>Torus</span>
+              </button>
+              <button type="button" class="tool-btn" data-shape="sphere">
+                <img src="./icons/Part.png" alt="" width="14" height="14" />
+                <span>Sphere</span>
+              </button>
+              <button type="button" class="tool-btn" data-shape="box">
+                <img src="./icons/Part.png" alt="" width="14" height="14" />
+                <span>Box</span>
+              </button>
+              <button type="button" class="tool-btn" data-shape="cylinder">
+                <img src="./icons/Part.png" alt="" width="14" height="14" />
+                <span>Cylinder</span>
+              </button>
+            </div>
+            <p class="hint-text">Click on the terrain to stamp the selected shape.</p>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Shape Options</div>
+            <div class="seg-row">
+              <span class="seg-label">Mode</span>
+              <div class="seg-group" id="shape-mode-group">
+                <button type="button" class="seg-btn active" data-smode="add">Add</button>
+                <button type="button" class="seg-btn" data-smode="carve">Carve</button>
+              </div>
+            </div>
+            <label class="slider-row">
+              <span>Width</span>
+              <input id="inp-shape-size" type="range" min="12" max="160" step="4" value="48" />
+              <output id="out-shape-size">48</output>
+            </label>
+            <label class="slider-row">
+              <span>Height</span>
+              <input id="inp-shape-height" type="range" min="8" max="120" step="4" value="44" />
+              <output id="out-shape-height">44</output>
+            </label>
+            <label class="slider-row">
+              <span>Rotate</span>
+              <input id="inp-shape-rot" type="range" min="0" max="360" step="15" value="0" />
+              <output id="out-shape-rot">0 deg</output>
+            </label>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Generate Terrain</div>
+            <div class="preset-grid" id="preset-grid">
+              <button type="button" data-preset="hills">Rolling Hills</button>
+              <button type="button" data-preset="mountains">Mountain Range</button>
+              <button type="button" data-preset="island">Island</button>
+              <button type="button" data-preset="canyon">Canyon</button>
+              <button type="button" data-preset="flat">Flat Base</button>
+              <button type="button" class="danger-btn" data-preset="clear">Clear All</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- WORLD TAB -->
+        <section class="tab-pane" id="tab-world">
+          <div class="section">
+            <div class="section-head">Roblox Water</div>
+            <label class="slider-row">
+              <span>Level</span>
+              <input id="inp-water-level" type="range" min="4" max="100" step="4" value="32" />
+              <output id="out-water-level">32</output>
+            </label>
+            <div class="btn-row">
+              <button id="btn-water-fill" type="button" class="primary">Fill Water</button>
+              <button id="btn-water-clear" type="button">Clear Water</button>
+            </div>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Roblox Grass</div>
+            <label class="check-row">
+              <input id="chk-grass-enabled" type="checkbox" checked />
+              <span>Terrain Decoration (3D Grass)</span>
+            </label>
+            <label class="slider-row">
+              <span>Length</span>
+              <input id="inp-global-grass" type="range" min="0.1" max="1.0" step="0.05" value="0.7" />
+              <output id="out-global-grass">0.70</output>
+            </label>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Global Wind</div>
+            <label class="slider-row">
+              <span>Speed</span>
+              <input id="inp-wind-speed" type="range" min="0" max="40" step="1" value="12" />
+              <output id="out-wind-speed">12</output>
+            </label>
+            <label class="slider-row">
+              <span>Direction</span>
+              <input id="inp-wind-dir" type="range" min="0" max="360" step="5" value="25" />
+              <output id="out-wind-dir">25 deg</output>
+            </label>
+          </div>
+
+          <div class="section">
+            <div class="section-head">Lighting</div>
+            <div class="seg-group full" id="lighting-group">
+              <button type="button" class="seg-btn active" data-light="day">Day</button>
+              <button type="button" class="seg-btn" data-light="sunset">Sunset</button>
+              <button type="button" class="seg-btn" data-light="overcast">Overcast</button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <main class="viewport-wrap">
+        <div id="viewport"></div>
+        <div class="hud-bottom-left" id="hud-hint">
+          LMB Sculpt &middot; RMB Orbit &middot; WASD Fly &middot; Scroll Zoom &middot; [ ] Brush Size &middot; Ctrl+S Export
+        </div>
+        <div id="toast" class="toast hidden"></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- EXPORT PANEL DIALOG (Opened by Export button or Ctrl+S) -->
+  <dialog id="export-dialog" class="export-dialog">
+    <form method="dialog" class="dialog-card">
+      <div class="dialog-head">
+        <div class="dialog-title">
+          <img src="./icons/Terrain.png" alt="" width="16" height="16" />
+          <h2>Export for Roblox Studio</h2>
+        </div>
+        <button id="btn-export-close" type="button" class="icon-close" aria-label="Close">X</button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="export-meta">
+          <div>
+            <span class="meta-label">Studio Target Size</span>
+            <strong id="exp-studs-readout">512 x 160 x 512 studs</strong>
+          </div>
+          <div>
+            <span class="meta-label">Heightmap Resolution</span>
+            <strong id="exp-px-readout">128 x 128 px (1 px = 4 studs)</strong>
+          </div>
+        </div>
+
+        <div class="export-options">
+          <label class="export-opt">
+            <input id="exp-heightmap" type="checkbox" checked />
+            <img src="./icons/Terrain.png" alt="" width="16" height="16" />
+            <div>
+              <strong>Heightmap PNG</strong>
+              <span>Grayscale elevation map for Roblox Terrain Importer</span>
+            </div>
+          </label>
+
+          <label class="export-opt">
+            <input id="exp-colormap" type="checkbox" checked />
+            <img src="./icons/Decal.png" alt="" width="16" height="16" />
+            <div>
+              <strong>Colormap PNG</strong>
+              <span>Hard-edged official Roblox RGB material color map</span>
+            </div>
+          </label>
+
+          <label class="export-opt">
+            <input id="exp-obj" type="checkbox" checked />
+            <img src="./icons/MeshPart.png" alt="" width="16" height="16" />
+            <div>
+              <strong>OBJ + MTL Mesh</strong>
+              <span>Insert via Roblox Studio Import 3D, keeps caves and custom shapes</span>
+            </div>
+          </label>
+
+          <label class="export-opt">
+            <input id="exp-lua" type="checkbox" />
+            <img src="./icons/Script.png" alt="" width="16" height="16" />
+            <div>
+              <strong>Luau Voxel Script (.lua)</strong>
+              <span>Paste in Studio Command Bar for 1:1 voxels, caves, grass, and wind</span>
+            </div>
+          </label>
+        </div>
+
+        <label class="check-row sub-opt">
+          <input id="exp-obj-water" type="checkbox" checked />
+          <span>Include Water mesh in OBJ export</span>
+        </label>
+      </div>
+
+      <div class="dialog-foot">
+        <button id="btn-export-cancel" type="button">Cancel</button>
+        <button id="btn-export-run" type="button" class="primary">Download Selected</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
