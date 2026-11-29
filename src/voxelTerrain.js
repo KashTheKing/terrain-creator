@@ -1451,11 +1451,12 @@ export class VoxelTerrain {
     };
   }
 
-  // Commit a transformed region snapshot back into the voxel grid (Move or Duplicate)
+  // Commit a transformed region snapshot back into the voxel grid (Move or Duplicate, 3D scale & 3D rotation)
   commitRegion(region, {
     offset = [0, 0, 0],
     scale = [1, 1, 1],
     rotationYDeg = 0,
+    rotationDeg = null,
     duplicate = false,
   } = {}) {
     this.pushUndo();
@@ -1487,37 +1488,34 @@ export class VoxelTerrain {
     const scaleX = Math.max(0.2, scale[0]);
     const scaleY = Math.max(0.2, scale[1]);
     const scaleZ = Math.max(0.2, scale[2]);
-    const rad = (rotationYDeg * Math.PI) / 180;
-    const cosR = Math.cos(-rad);
-    const sinR = Math.sin(-rad);
+
+    const rxRad = ((rotationDeg ? rotationDeg[0] : 0) * Math.PI) / 180;
+    const ryRad = ((rotationDeg ? rotationDeg[1] : rotationYDeg) * Math.PI) / 180;
+    const rzRad = ((rotationDeg ? rotationDeg[2] : 0) * Math.PI) / 180;
+
+    const invQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(rxRad, ryRad, rzRad, 'XYZ')).invert();
+    const tmpVec = new THREE.Vector3();
 
     const halfX = (sx * 0.5) * scaleX;
     const halfY = (sy * 0.5) * scaleY;
     const halfZ = (sz * 0.5) * scaleZ;
-    const boundXZ = Math.ceil(Math.hypot(halfX, halfZ)) + 2;
-    const boundY = Math.ceil(halfY) + 2;
+    const maxRadius = Math.ceil(Math.sqrt(halfX * halfX + halfY * halfY + halfZ * halfZ)) + 2;
 
-    const dx0 = Math.max(2, Math.floor(dstCx - boundXZ));
-    const dx1 = Math.min(this.nx - 3, Math.ceil(dstCx + boundXZ));
-    const dy0 = Math.max(1, Math.floor(dstCy - boundY));
-    const dy1 = Math.min(this.ny - 2, Math.ceil(dstCy + boundY));
-    const dz0 = Math.max(2, Math.floor(dstCz - boundXZ));
-    const dz1 = Math.min(this.nz - 3, Math.ceil(dstCz + boundXZ));
+    const dx0 = Math.max(2, Math.floor(dstCx - maxRadius));
+    const dx1 = Math.min(this.nx - 3, Math.ceil(dstCx + maxRadius));
+    const dy0 = Math.max(1, Math.floor(dstCy - maxRadius));
+    const dy1 = Math.min(this.ny - 2, Math.ceil(dstCy + maxRadius));
+    const dz0 = Math.max(2, Math.floor(dstCz - maxRadius));
+    const dz1 = Math.min(this.nz - 3, Math.ceil(dstCz + maxRadius));
 
     for (let y = dy0; y <= dy1; y++) {
-      const ly = (y - dstCy) / scaleY + sy * 0.5;
-      const iy = Math.round(ly);
-      if (iy < 0 || iy >= sy) continue;
-
       for (let z = dz0; z <= dz1; z++) {
         for (let x = dx0; x <= dx1; x++) {
-          const rx = x - dstCx;
-          const rz = z - dstCz;
-          const ux = (rx * cosR - rz * sinR) / scaleX + sx * 0.5;
-          const uz = (rx * sinR + rz * cosR) / scaleZ + sz * 0.5;
-          const ix = Math.round(ux);
-          const iz = Math.round(uz);
-          if (ix < 0 || ix >= sx || iz < 0 || iz >= sz) continue;
+          tmpVec.set(x - dstCx, y - dstCy, z - dstCz).applyQuaternion(invQuat);
+          const ix = Math.round(tmpVec.x / scaleX + sx * 0.5);
+          const iy = Math.round(tmpVec.y / scaleY + sy * 0.5);
+          const iz = Math.round(tmpVec.z / scaleZ + sz * 0.5);
+          if (ix < 0 || ix >= sx || iy < 0 || iy >= sy || iz < 0 || iz >= sz) continue;
 
           const li = (iy * sz + iz) * sx + ix;
           const o = occ[li];
@@ -1533,6 +1531,7 @@ export class VoxelTerrain {
       }
     }
 
+    this.markEditedBox(Math.min(x0, dx0), Math.min(z0, dz0), Math.max(x1, dx1), Math.max(z1, dz1));
     this.markBoxDirty(Math.min(x0, dx0), Math.min(z0, dz0), Math.max(x1, dx1), Math.max(z1, dz1));
     this.rebuildDirtyChunks();
   }

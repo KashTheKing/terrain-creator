@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { ROBLOX_MATERIALS, createTerrainPBRMaterial } from './materials.js';
 import { VoxelTerrain } from './voxelTerrain.js';
 import { createRobloxWaterMaterial, RobloxGrassSystem } from './waterAndGrass.js';
@@ -393,9 +394,22 @@ function doSculptStep(hit) {
   });
 }
 
-// ---------- 3D Region Selection & Mesh-Like Preview ----------
+// ---------- 3D Region Selection & Interactive Move / Resize / Rotate Gizmo ----------
 const selectionGroup = new THREE.Group();
 scene.add(selectionGroup);
+
+const selGizmoPivot = new THREE.Group();
+scene.add(selGizmoPivot);
+
+const transformControls = new TransformControls(camera, renderer.domElement);
+transformControls.setMode('translate');
+transformControls.setSize(0.85);
+scene.add(transformControls.getHelper ? transformControls.getHelper() : transformControls);
+
+let isDraggingGizmo = false;
+transformControls.addEventListener('dragging-changed', (e) => {
+  isDraggingGizmo = Boolean(e.value);
+});
 
 const selBoxMat = new THREE.LineBasicMaterial({ color: '#335fff' });
 let selBoxLines = null;
@@ -403,7 +417,7 @@ let selPreviewMesh = null;
 let activeRegion = null;
 let isSelectingBox = false;
 let selStartPt = null;
-const selTransform = { mx: 0, my: 0, mz: 0, sxz: 1, sy: 1, rot: 0 };
+const selTransform = { mx: 0, my: 0, mz: 0, sx: 1, sy: 1, sz: 1, rx: 0, ry: 0, rz: 0 };
 
 const selInfoEl = document.getElementById('sel-info');
 const inpSelMx = document.getElementById('inp-sel-mx');
@@ -419,35 +433,62 @@ const outSelSxz = document.getElementById('out-sel-sxz');
 const outSelSy = document.getElementById('out-sel-sy');
 const outSelRot = document.getElementById('out-sel-rot');
 
+function setGizmoMode(mode) {
+  transformControls.setMode(mode);
+  document.querySelectorAll('#gizmo-mode-group .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.gmode === mode);
+  });
+}
+
+document.querySelectorAll('#gizmo-mode-group .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setGizmoMode(btn.dataset.gmode));
+});
+
+function syncSlidersFromTransform() {
+  inpSelMx.value = String(Math.round(selTransform.mx));
+  outSelMx.textContent = String(Math.round(selTransform.mx));
+  inpSelMy.value = String(Math.round(selTransform.my));
+  outSelMy.textContent = String(Math.round(selTransform.my));
+  inpSelMz.value = String(Math.round(selTransform.mz));
+  outSelMz.textContent = String(Math.round(selTransform.mz));
+  const avgXZ = (selTransform.sx + selTransform.sz) * 0.5;
+  inpSelSxz.value = String(Math.max(0.25, Math.min(2.5, avgXZ)));
+  outSelSxz.textContent = `${avgXZ.toFixed(2)}x`;
+  inpSelSy.value = String(Math.max(0.25, Math.min(2.5, selTransform.sy)));
+  outSelSy.textContent = `${selTransform.sy.toFixed(2)}x`;
+  const ryNorm = ((Math.round(selTransform.ry) % 360) + 360) % 360;
+  inpSelRot.value = String(ryNorm);
+  outSelRot.textContent = `${ryNorm} deg`;
+}
+
 function resetSelectionSliders() {
   selTransform.mx = 0; selTransform.my = 0; selTransform.mz = 0;
-  selTransform.sxz = 1; selTransform.sy = 1; selTransform.rot = 0;
-  inpSelMx.value = '0'; outSelMx.textContent = '0';
-  inpSelMy.value = '0'; outSelMy.textContent = '0';
-  inpSelMz.value = '0'; outSelMz.textContent = '0';
-  inpSelSxz.value = '1'; outSelSxz.textContent = '1.00x';
-  inpSelSy.value = '1'; outSelSy.textContent = '1.00x';
-  inpSelRot.value = '0'; outSelRot.textContent = '0 deg';
+  selTransform.sx = 1; selTransform.sy = 1; selTransform.sz = 1;
+  selTransform.rx = 0; selTransform.ry = 0; selTransform.rz = 0;
+  syncSlidersFromTransform();
 }
 
 function clearSelection() {
+  transformControls.detach();
   if (selBoxLines) {
+    selGizmoPivot.remove(selBoxLines);
     selectionGroup.remove(selBoxLines);
     selBoxLines.geometry.dispose();
     selBoxLines = null;
   }
   if (selPreviewMesh) {
-    selectionGroup.remove(selPreviewMesh);
+    selGizmoPivot.remove(selPreviewMesh);
     selPreviewMesh.geometry.dispose();
     selPreviewMesh = null;
   }
   activeRegion = null;
   resetSelectionSliders();
-  selInfoEl.textContent = 'Drag on the terrain to select a 3D area and transform it like a mesh.';
+  selInfoEl.textContent = 'Drag on the terrain to select a 3D area, then Move, Resize, or Rotate it like a mesh.';
 }
 
 function updateSelectionBoxVisual(minPt, maxPt) {
   if (selBoxLines) {
+    selGizmoPivot.remove(selBoxLines);
     selectionGroup.remove(selBoxLines);
     selBoxLines.geometry.dispose();
   }
@@ -467,42 +508,53 @@ function updateSelectionBoxVisual(minPt, maxPt) {
 function updateSelectionPreviewTransform() {
   if (!activeRegion) return;
   const [cx, cy, cz] = activeRegion.centerWorld;
-  const px = cx + selTransform.mx;
-  const py = cy + selTransform.my;
-  const pz = cz + selTransform.mz;
-  const rotRad = (selTransform.rot * Math.PI) / 180;
-
-  if (selBoxLines) {
-    selBoxLines.position.set(px, py, pz);
-    selBoxLines.scale.set(selTransform.sxz, selTransform.sy, selTransform.sxz);
-    selBoxLines.rotation.set(0, rotRad, 0);
-  }
+  selGizmoPivot.position.set(cx + selTransform.mx, cy + selTransform.my, cz + selTransform.mz);
+  selGizmoPivot.scale.set(selTransform.sx, selTransform.sy, selTransform.sz);
+  selGizmoPivot.rotation.set(
+    (selTransform.rx * Math.PI) / 180,
+    (selTransform.ry * Math.PI) / 180,
+    (selTransform.rz * Math.PI) / 180,
+    'XYZ'
+  );
   if (selPreviewMesh) {
-    selPreviewMesh.position.set(px, py, pz);
-    selPreviewMesh.scale.set(selTransform.sxz, selTransform.sy, selTransform.sxz);
-    selPreviewMesh.rotation.set(0, rotRad, 0);
     const transformed =
-      selTransform.mx !== 0 || selTransform.my !== 0 || selTransform.mz !== 0 ||
-      selTransform.sxz !== 1 || selTransform.sy !== 1 || selTransform.rot !== 0;
+      Math.abs(selTransform.mx) > 0.1 || Math.abs(selTransform.my) > 0.1 || Math.abs(selTransform.mz) > 0.1 ||
+      Math.abs(selTransform.sx - 1) > 0.01 || Math.abs(selTransform.sy - 1) > 0.01 || Math.abs(selTransform.sz - 1) > 0.01 ||
+      Math.abs(selTransform.rx) > 0.1 || Math.abs(selTransform.ry) > 0.1 || Math.abs(selTransform.rz) > 0.1;
     selPreviewMesh.visible = transformed;
   }
 }
 
+transformControls.addEventListener('objectChange', () => {
+  if (!activeRegion) return;
+  const [cx, cy, cz] = activeRegion.centerWorld;
+  selTransform.mx = selGizmoPivot.position.x - cx;
+  selTransform.my = selGizmoPivot.position.y - cy;
+  selTransform.mz = selGizmoPivot.position.z - cz;
+  selTransform.sx = Math.max(0.2, Math.min(3.5, selGizmoPivot.scale.x));
+  selTransform.sy = Math.max(0.2, Math.min(3.5, selGizmoPivot.scale.y));
+  selTransform.sz = Math.max(0.2, Math.min(3.5, selGizmoPivot.scale.z));
+  selTransform.rx = (selGizmoPivot.rotation.x * 180) / Math.PI;
+  selTransform.ry = (selGizmoPivot.rotation.y * 180) / Math.PI;
+  selTransform.rz = (selGizmoPivot.rotation.z * 180) / Math.PI;
+  if (selPreviewMesh) selPreviewMesh.visible = true;
+  syncSlidersFromTransform();
+});
+
 function selectWorldRegion(minPt, maxPt) {
   clearSelection();
   activeRegion = terrain.extractRegion({ min: minPt, max: maxPt });
-  updateSelectionBoxVisual(
-    [
-      activeRegion.centerWorld[0] - activeRegion.sizeWorld[0] * 0.5,
-      activeRegion.centerWorld[1] - activeRegion.sizeWorld[1] * 0.5,
-      activeRegion.centerWorld[2] - activeRegion.sizeWorld[2] * 0.5,
-    ],
-    [
-      activeRegion.centerWorld[0] + activeRegion.sizeWorld[0] * 0.5,
-      activeRegion.centerWorld[1] + activeRegion.sizeWorld[1] * 0.5,
-      activeRegion.centerWorld[2] + activeRegion.sizeWorld[2] * 0.5,
-    ]
-  );
+  const [cx, cy, cz] = activeRegion.centerWorld;
+  const [sw, sh, sd] = activeRegion.sizeWorld;
+
+  selGizmoPivot.position.set(cx, cy, cz);
+  selGizmoPivot.scale.set(1, 1, 1);
+  selGizmoPivot.rotation.set(0, 0, 0);
+
+  const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(sw, sh, sd));
+  selBoxLines = new THREE.LineSegments(edges, selBoxMat);
+  selGizmoPivot.add(selBoxLines);
+
   if (activeRegion.previewGeometry) {
     const previewMat = new THREE.MeshStandardMaterial({
       color: '#5a82ff',
@@ -513,26 +565,46 @@ function selectWorldRegion(minPt, maxPt) {
     });
     selPreviewMesh = new THREE.Mesh(activeRegion.previewGeometry.clone(), previewMat);
     selPreviewMesh.visible = false;
-    selectionGroup.add(selPreviewMesh);
+    selGizmoPivot.add(selPreviewMesh);
   }
+
+  transformControls.attach(selGizmoPivot);
   updateSelectionPreviewTransform();
-  const [sw, sh, sd] = activeRegion.sizeWorld;
-  selInfoEl.textContent = `Selected ${sw} x ${sh} x ${sd} studs. Transform below or Duplicate / Delete.`;
+  selInfoEl.textContent = `Selected ${sw} x ${sh} x ${sd} studs. Use 3D Move (2), Resize (3), or Rotate (4) gizmo.`;
 }
 
-function bindSelSlider(inp, out, key, fmt) {
-  inp.addEventListener('input', () => {
-    selTransform[key] = Number(inp.value);
-    out.textContent = fmt(selTransform[key]);
-    updateSelectionPreviewTransform();
-  });
-}
-bindSelSlider(inpSelMx, outSelMx, 'mx', (v) => String(v));
-bindSelSlider(inpSelMy, outSelMy, 'my', (v) => String(v));
-bindSelSlider(inpSelMz, outSelMz, 'mz', (v) => String(v));
-bindSelSlider(inpSelSxz, outSelSxz, 'sxz', (v) => `${v.toFixed(2)}x`);
-bindSelSlider(inpSelSy, outSelSy, 'sy', (v) => `${v.toFixed(2)}x`);
-bindSelSlider(inpSelRot, outSelRot, 'rot', (v) => `${v} deg`);
+inpSelMx.addEventListener('input', () => { selTransform.mx = Number(inpSelMx.value); outSelMx.textContent = String(selTransform.mx); updateSelectionPreviewTransform(); });
+inpSelMy.addEventListener('input', () => { selTransform.my = Number(inpSelMy.value); outSelMy.textContent = String(selTransform.my); updateSelectionPreviewTransform(); });
+inpSelMz.addEventListener('input', () => { selTransform.mz = Number(inpSelMz.value); outSelMz.textContent = String(selTransform.mz); updateSelectionPreviewTransform(); });
+inpSelSxz.addEventListener('input', () => {
+  const v = Number(inpSelSxz.value);
+  selTransform.sx = v;
+  selTransform.sz = v;
+  outSelSxz.textContent = `${v.toFixed(2)}x`;
+  updateSelectionPreviewTransform();
+});
+inpSelSy.addEventListener('input', () => {
+  selTransform.sy = Number(inpSelSy.value);
+  outSelSy.textContent = `${selTransform.sy.toFixed(2)}x`;
+  updateSelectionPreviewTransform();
+});
+inpSelRot.addEventListener('input', () => {
+  selTransform.ry = Number(inpSelRot.value);
+  outSelRot.textContent = `${selTransform.ry} deg`;
+  updateSelectionPreviewTransform();
+});
+
+document.getElementById('btn-sel-rot90').addEventListener('click', () => {
+  if (!activeRegion) { showToast('Select a region first'); return; }
+  selTransform.ry = (Math.round(selTransform.ry) + 90) % 360;
+  syncSlidersFromTransform();
+  updateSelectionPreviewTransform();
+});
+
+document.getElementById('btn-sel-reset').addEventListener('click', () => {
+  resetSelectionSliders();
+  updateSelectionPreviewTransform();
+});
 
 document.getElementById('btn-sel-clear').addEventListener('click', () => {
   clearSelection();
@@ -543,20 +615,20 @@ document.getElementById('btn-sel-apply').addEventListener('click', () => {
   if (!activeRegion) { showToast('Drag on terrain to select an area first'); return; }
   terrain.commitRegion(activeRegion, {
     offset: [selTransform.mx, selTransform.my, selTransform.mz],
-    scale: [selTransform.sxz, selTransform.sy, selTransform.sxz],
-    rotationYDeg: selTransform.rot,
+    scale: [selTransform.sx, selTransform.sy, selTransform.sz],
+    rotationDeg: [selTransform.rx, selTransform.ry, selTransform.rz],
     duplicate: false,
   });
   clearSelection();
-  showToast('Applied region transform');
+  showToast('Applied 3D region transform');
 });
 
 document.getElementById('btn-sel-dup').addEventListener('click', () => {
   if (!activeRegion) { showToast('Drag on terrain to select an area first'); return; }
   terrain.commitRegion(activeRegion, {
     offset: [selTransform.mx, selTransform.my, selTransform.mz],
-    scale: [selTransform.sxz, selTransform.sy, selTransform.sxz],
-    rotationYDeg: selTransform.rot,
+    scale: [selTransform.sx, selTransform.sy, selTransform.sz],
+    rotationDeg: [selTransform.rx, selTransform.ry, selTransform.rz],
     duplicate: true,
   });
   clearSelection();
@@ -602,6 +674,7 @@ renderer.domElement.addEventListener('pointerdown', async (e) => {
     return;
   }
   if (e.button !== 0) return;
+  if (isDraggingGizmo || transformControls.axis) return;
 
   const hit = updateCursorAt(e.clientX, e.clientY);
   if (!hit) return;
@@ -1358,6 +1431,11 @@ window.addEventListener('keydown', (e) => {
     clearSelection();
     showToast('Selection cleared');
     return;
+  }
+  if (state.tab === 'select') {
+    if (e.key === '2') { setGizmoMode('translate'); return; }
+    if (e.key === '3') { setGizmoMode('scale'); return; }
+    if (e.key === '4') { setGizmoMode('rotate'); return; }
   }
 
   camState.keys.add(e.key.toLowerCase());
