@@ -258,8 +258,8 @@ export class VoxelTerrain {
     const halfZ = this.nz * 0.5;
     const waterY = preset === 'island' ? Math.floor(this.ny * 0.24) : preset === 'hills' ? Math.floor(this.ny * 0.2) : preset === 'canyon' ? Math.floor(this.ny * 0.16) : 0;
 
-    for (let z = 1; z < this.nz - 1; z++) {
-      for (let x = 1; x < this.nx - 1; x++) {
+    for (let z = 2; z < this.nz - 2; z++) {
+      for (let x = 2; x < this.nx - 2; x++) {
         const nx = (x - halfX) / this.nx;
         const nz = (z - halfZ) / this.nz;
         const dist = Math.sqrt(nx * nx + nz * nz) * 2.0;
@@ -299,7 +299,7 @@ export class VoxelTerrain {
         const topY = Math.floor(h);
         const frac = h - topY;
 
-        for (let y = 0; y <= topY + 1 && y < this.ny; y++) {
+        for (let y = 1; y <= topY + 1 && y < this.ny - 1; y++) {
           let occ = 0;
           if (y < topY) occ = 255;
           else if (y === topY) occ = Math.round(128 + frac * 127);
@@ -355,8 +355,8 @@ export class VoxelTerrain {
   fillWaterLevel(worldY) {
     this.pushUndo();
     const vyMax = Math.max(1, Math.min(this.ny - 2, Math.round(worldY / VOXEL_SIZE)));
-    for (let z = 1; z < this.nz - 1; z++) {
-      for (let x = 1; x < this.nx - 1; x++) {
+    for (let z = 2; z < this.nz - 2; z++) {
+      for (let x = 2; x < this.nx - 2; x++) {
         for (let y = 1; y <= vyMax; y++) {
           const i = this.idx(x, y, z);
           if (this.material[i] === AIR_ID || this.occupancy[i] < 128) {
@@ -807,7 +807,7 @@ export class VoxelTerrain {
     const quads = [];
     const cellIdx = (dx, y, dz) => cellVertIndex[(y * gridD + dz) * gridW + dx];
 
-    for (let y = 1; y < gridH; y++) {
+    for (let y = 0; y < gridH; y++) {
       for (let dz = 0; dz < gridD; dz++) {
         const z = vz0 + dz;
         if (z < zStart || z >= zEnd) continue;
@@ -818,7 +818,7 @@ export class VoxelTerrain {
           const o0 = getOcc(x, y, z) >= iso;
 
           // X-aligned edge (x, y, z) -> (x+1, y, z)
-          if (dx > 0 && dz > 0) {
+          if (y > 0 && dz > 0) {
             const ox = getOcc(x + 1, y, z) >= iso;
             if (o0 !== ox && (!isWater || this.hasWaterVoxel(x, y, z) || this.hasWaterVoxel(x + 1, y, z))) {
               const v0 = cellIdx(dx, y - 1, dz - 1);
@@ -848,7 +848,7 @@ export class VoxelTerrain {
           }
 
           // Z-aligned edge (x, y, z) -> (x, y, z+1)
-          if (dx > 0 && dz > 0) {
+          if (y > 0 && dx > 0) {
             const oz = getOcc(x, y, z + 1) >= iso;
             if (o0 !== oz && (!isWater || this.hasWaterVoxel(x, y, z) || this.hasWaterVoxel(x, y, z + 1))) {
               const v0 = cellIdx(dx - 1, y - 1, dz);
