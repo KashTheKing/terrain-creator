@@ -41,7 +41,8 @@
           <label class="field-col">
             <span>Starting Terrain Preset</span>
             <select id="sel-new-preset">
-              <option value="hills" selected>Rolling Hills</option>
+              <option value="epic_island" selected>Epic Multi-Biome Island (Eroded)</option>
+              <option value="hills">Rolling Hills</option>
               <option value="islands">Islands Archipelago</option>
               <option value="volcano">Volcano</option>
               <option value="volcano_island">Island with Volcano</option>
@@ -420,13 +421,13 @@
           <div class="section">
             <div class="section-head">Quick Presets</div>
             <div class="preset-grid" id="preset-grid">
+              <button type="button" data-preset="epic_island">Epic Island</button>
               <button type="button" data-preset="hills">Rolling Hills</button>
               <button type="button" data-preset="islands">Islands</button>
               <button type="button" data-preset="volcano">Volcano</button>
               <button type="button" data-preset="volcano_island">Volcano Island</button>
               <button type="button" data-preset="rocky_mountains">Rocky Mtns</button>
               <button type="button" data-preset="flat_plains">Grassy Plains</button>
-              <button type="button" data-preset="canyon">Canyon</button>
               <button type="button" class="danger-btn" data-preset="clear">Clear All</button>
             </div>
           </div>
@@ -495,10 +496,18 @@
           </div>
 
           <div class="section">
-            <div class="section-head">Roblox Grass</div>
+            <div class="section-head">Roblox Grass &amp; Environment</div>
             <label class="check-row">
               <input id="chk-grass-enabled" type="checkbox" checked />
               <span>Terrain Decoration (3D Grass)</span>
+            </label>
+            <label class="check-row">
+              <input id="chk-foliage-enabled" type="checkbox" checked />
+              <span>Forest Trees, Ferns &amp; Boulders</span>
+            </label>
+            <label class="check-row">
+              <input id="chk-vfx-enabled" type="checkbox" checked />
+              <span>Alpine Clouds &amp; Volcanic Smoke</span>
             </label>
             <label class="slider-row">
               <span>Length</span>

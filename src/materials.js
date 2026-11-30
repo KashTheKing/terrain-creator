@@ -213,7 +213,19 @@ export function createTerrainPBRMaterial(onProgress) {
         }
         // Subtle slope darkening in caves and overhangs for depth readability
         float cavity = clamp(0.72 + 0.28 * vWorldNorm.y, 0.58, 1.04);
-        diffuseColor.rgb *= tCol.rgb * cavity;`
+        diffuseColor.rgb *= tCol.rgb * cavity;
+
+        // Track CrackedLava weight (layer 14) for molten emissive veins
+        float lavaWeight = 0.0;
+        if (abs(vMatIds.x - 14.0) < 0.25) lavaWeight += mw.x;
+        if (abs(vMatIds.y - 14.0) < 0.25) lavaWeight += mw.y;
+        if (abs(vMatIds.z - 14.0) < 0.25) lavaWeight += mw.z;
+        float lavaGlowMask = lavaWeight * smoothstep(0.28, 0.72, tCol.r);`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += vec3(2.4, 0.72, 0.08) * lavaGlowMask;`
       )
       .replace(
         '#include <roughnessmap_fragment>',

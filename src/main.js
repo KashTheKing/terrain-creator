@@ -14,6 +14,7 @@ import {
 import { createTerrainBridge } from './bridge.js';
 import { listProjects, saveProject, loadProject, deleteProject } from './projects.js';
 import { parseObjToBrushTip } from './customMeshTip.js';
+import { IslandEnvironmentSystem } from './foliageAndVfx.js';
 
 // ---------- App State ----------
 const state = {
@@ -126,11 +127,17 @@ const pbr = createTerrainPBRMaterial();
 const waterMat = createRobloxWaterMaterial();
 const terrain = new VoxelTerrain(scene, pbr.material, waterMat.material, 128, 40, 128);
 const grassSystem = new RobloxGrassSystem(scene);
+const envSystem = new IslandEnvironmentSystem(scene);
 const kash = new KashReferenceCharacter(scene);
 
+let envRebuildTimer = null;
 terrain.onGrassDirty = () => {
   grassSystem.rebuild(terrain.getAllGrassSpots());
   kash.snapToTerrain(terrain);
+  clearTimeout(envRebuildTimer);
+  envRebuildTimer = setTimeout(() => {
+    envSystem.rebuildFromTerrain(terrain);
+  }, isSculpting ? 260 : 10);
 };
 
 // ---------- Lighting Presets ----------
@@ -1245,6 +1252,16 @@ chkGrassEnabled.addEventListener('change', () => {
   grassSystem.setEnabled(state.grassEnabled);
 });
 
+const chkFoliageEnabled = document.getElementById('chk-foliage-enabled');
+chkFoliageEnabled.addEventListener('change', () => {
+  envSystem.setFoliageEnabled(chkFoliageEnabled.checked);
+});
+
+const chkVfxEnabled = document.getElementById('chk-vfx-enabled');
+chkVfxEnabled.addEventListener('change', () => {
+  envSystem.setVfxEnabled(chkVfxEnabled.checked);
+});
+
 const inpGlobalGrass = document.getElementById('inp-global-grass');
 const outGlobalGrass = document.getElementById('out-global-grass');
 inpGlobalGrass.addEventListener('input', () => {
@@ -1473,6 +1490,7 @@ function animate() {
 
   waterMat.uniforms.uTime.value = elapsed;
   grassSystem.update(dt, elapsed);
+  envSystem.update(elapsed, state.windSpeed, state.windAngleDeg);
 
   if (state.editorReady) {
     renderer.render(scene, camera);

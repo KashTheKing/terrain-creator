@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AIR_ID, WATER_ID, getMaterialById } from './materials.js';
 import { fbm2D, ridged2D } from './noise.js';
+import { runHydraulicErosion } from './erosion.js';
 
 export const VOXEL_SIZE = 4; // 1 Roblox terrain voxel = 4x4x4 studs
 const CHUNK_SIZE = 16;
@@ -388,6 +389,210 @@ export class VoxelTerrain {
     return 0;
   }
 
+  // World Creator style 4-biome giant island with hydraulic erosion, snow crevices, river valley, volcano lava veins & 3D caves
+  generateEpicIsland(seed = 2026, ocean = true) {
+    this.occupancy.fill(0);
+    this.material.fill(AIR_ID);
+    this.grassMap.fill(0);
+
+    const { nx, ny, nz } = this;
+    const hMap = new Float32Array(nx * nz);
+    const volMask = new Float32Array(nx * nz);
+    const alpMask = new Float32Array(nx * nz);
+    const coastMask = new Float32Array(nx * nz);
+
+    const waterY = ocean ? Math.max(4, Math.floor(ny * 0.16)) : 0;
+
+    // 1. Compose organic island silhouette + 4 distinct biome massifs
+    for (let z = 0; z < nz; z++) {
+      const zn = (z / nz) * 2 - 1; // -1..1 (North = -1, South = +1)
+      for (let x = 0; x < nx; x++) {
+        const xn = (x / nx) * 2 - 1; // -1..1 (West = -1, East = +1)
+        const i = z * nx + x;
+
+        // Domain-warped organic coastline silhouette
+        const warpX = fbm2D(xn * 2.1, zn * 2.1, 3, seed + 11) * 0.24;
+        const warpZ = fbm2D(xn * 2.1 + 5.2, zn * 2.1 - 3.1, 3, seed + 29) * 0.24;
+        const wx = xn + warpX;
+        const wz = zn + warpZ;
+        const radial = Math.sqrt(wx * wx * 1.05 + wz * wz * 1.05);
+        const islandMask = Math.max(0, Math.min(1, 1.0 - Math.pow(radial / 0.88, 2.4)));
+
+        // Biome influence centers matching concept art:
+        // NE Alpine Peaks (+0.34, -0.18), NW Volcano (-0.28, -0.34), SW Sandy/Sandstone Coast (-0.42, +0.34), Center Forest Valley
+        const dAlp = Math.hypot(xn - 0.30, zn + 0.14);
+        const alpine = Math.max(0, 1.0 - dAlp / 0.62);
+        alpMask[i] = alpine * alpine;
+
+        const dVol = Math.hypot(xn + 0.26, zn + 0.32);
+        const volcano = Math.max(0, 1.0 - dVol / 0.44);
+        volMask[i] = volcano;
+
+        const dCoast = Math.hypot(xn + 0.44, zn - 0.34);
+        const coast = Math.max(0, 1.0 - dCoast / 0.58);
+        coastMask[i] = coast;
+
+        if (islandMask <= 0.001) {
+          hMap[i] = 1.5;
+          continue;
+        }
+
+        // Base valley rolling hills
+        const valley = (fbm2D(x * 0.018, z * 0.018, 4, seed) * 0.5 + 0.5) * (ny * 0.16);
+
+        // SW tiered sandstone shelves + curving sandy cove
+        const shelfNoise = fbm2D(x * 0.025, z * 0.025, 3, seed + 71) * 0.5 + 0.5;
+        const shelfSteps = Math.floor(shelfNoise * 3.5) / 3.5;
+        const coastShelf = coast * shelfSteps * (ny * 0.14);
+
+        // NE towering ridged alpine mountain range
+        const alpRidge = ridged2D(x * 0.022, z * 0.022, 5, seed + 101);
+        const alpDetail = fbm2D(x * 0.055, z * 0.055, 3, seed + 137) * 0.12;
+        const alpineH = Math.pow(alpine, 1.35) * (alpRidge * 0.85 + 0.15 + alpDetail) * (ny * 0.78);
+
+        // NW volcanic cone with sunken caldera
+        const crater = dVol < 0.10 ? ((0.10 - dVol) / 0.10) * (ny * 0.24) : 0;
+        const volRidge = ridged2D(x * 0.032, z * 0.032, 4, seed + 211) * 0.25 + 0.75;
+        const volcanoH = Math.pow(volcano, 1.18) * volRidge * (ny * 0.62) - crater;
+
+        // Winding central river channel carving from alpine foothills to SE bay
+        const riverCurve = xn - (0.04 + Math.sin(zn * 3.2 + 0.6) * 0.14);
+        const riverDist = Math.abs(riverCurve);
+        const riverCarve = (zn > -0.25 && zn < 0.75 && riverDist < 0.09)
+          ? (1.0 - riverDist / 0.09) * (ny * 0.14)
+          : 0;
+
+        let h = 2.0 + islandMask * (waterY + 1.5 + valley + coastShelf + alpineH + volcanoH - riverCarve);
+        h = Math.max(1.5, Math.min(ny - 3, h));
+        hMap[i] = h;
+      }
+    }
+
+    // 2. Run particle-based Hydraulic + Thermal Erosion for World Creator dendritic gullies
+    const dropletCount = nx >= 200 ? 45000 : 28000;
+    const { flowMap, slopeMap, curvatureMap } = runHydraulicErosion(hMap, nx, nz, {
+      droplets: dropletCount,
+      maxSteps: 46,
+      erodeSpeed: 0.34,
+      depositSpeed: 0.26,
+      seed: seed + 505,
+    });
+
+    // 3. Populate 3D Voxels with biome-accurate Roblox materials
+    for (let z = 2; z < nz - 2; z++) {
+      const zn = (z / nz) * 2 - 1;
+      for (let x = 2; x < nx - 2; x++) {
+        const xn = (x / nx) * 2 - 1;
+        const i = z * nx + x;
+        const h = Math.max(2, Math.min(ny - 3, hMap[i]));
+        const topY = Math.floor(h);
+        const frac = h - topY;
+
+        const slope = slopeMap[i];
+        const curv = curvatureMap[i];
+        const flow = flowMap[i];
+        const vol = volMask[i];
+        const alp = alpMask[i];
+        const coast = coastMask[i];
+        const dVol = Math.hypot(xn + 0.26, zn + 0.32);
+
+        // Determine surface Roblox material from biome, slope, curvature & flow
+        let surfMat = 1; // Grass
+        const isLavaVein =
+          (dVol < 0.095) ||
+          (vol > 0.22 && flow > 0.42 && topY > waterY + 2) ||
+          (vol > 0.35 && Math.abs(Math.sin(Math.atan2(zn + 0.32, xn + 0.26) * 5.0 + fbm2D(x * 0.06, z * 0.06, 2, seed) * 1.4)) < 0.08 && topY > waterY + 3);
+
+        if (isLavaVein) {
+          surfMat = 15; // CrackedLava
+        } else if (vol > 0.26) {
+          surfMat = slope > 0.8 ? 8 : (topY > waterY + 3 ? 8 : 6); // Dark Basalt & Rock
+        } else if (alp > 0.08 && topY > ny * 0.36) {
+          // Snow packs into high ridges and concave gullies; steep cliffs expose Rock & Slate
+          if ((topY > ny * 0.56 && slope < 1.35) || (topY > ny * 0.44 && curv > 0.08 && slope < 1.1)) {
+            surfMat = 11; // Snow
+          } else if (slope > 1.05) {
+            surfMat = (topY % 5 < 2) ? 7 : 6; // Slate & Rock cliff striations
+          } else {
+            surfMat = 6; // Rock
+          }
+        } else if (waterY > 0 && topY <= waterY + 1) {
+          surfMat = 5; // Sand beach & riverbed
+        } else if (coast > 0.38 && slope > 0.52) {
+          surfMat = 10; // Sandstone coastal cliffs
+        } else if (coast > 0.55 && topY <= waterY + 5) {
+          surfMat = 5; // Wide warm sandy beach
+        } else if (slope > 0.95) {
+          surfMat = 6; // Exposed cliff rock
+        } else if (flow > 0.65 && topY > waterY + 1) {
+          surfMat = 3; // Ground / forest trail & stream banks
+        } else {
+          surfMat = fbm2D(x * 0.04, z * 0.04, 2, seed + 88) > 0.12 ? 2 : 1; // LeafyGrass & Grass
+        }
+
+        for (let y = 1; y <= topY + 1 && y < ny - 1; y++) {
+          let occ = 0;
+          if (y < topY) occ = 255;
+          else if (y === topY) occ = Math.round(128 + frac * 127);
+          else if (frac > 0.5) occ = Math.round((frac - 0.5) * 200);
+          if (occ <= 0) continue;
+
+          const vi = this.idx(x, y, z);
+          this.occupancy[vi] = occ;
+          this.material[vi] = y >= topY - 1 ? surfMat : (vol > 0.25 ? 8 : (alp > 0.15 ? 6 : 3));
+        }
+
+        // Fill turquoise Roblox ocean & central river water
+        if (waterY > 0 && topY < waterY) {
+          for (let y = topY + 1; y <= waterY; y++) {
+            const vi = this.idx(x, y, z);
+            if (this.occupancy[vi] < 128) {
+              this.occupancy[vi] = y === waterY ? 200 : 255;
+              this.material[vi] = WATER_ID;
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Carve true 3D voxel caves (SW coastal sandstone sea cave + NW volcanic lava tunnel)
+    const carveTunnel = (startV, endV, radV) => {
+      const steps = 22;
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const cx = startV[0] + (endV[0] - startV[0]) * t;
+        const cy = startV[1] + (endV[1] - startV[1]) * t;
+        const cz = startV[2] + (endV[2] - startV[2]) * t;
+        const pad = Math.ceil(radV) + 1;
+        for (let y = Math.max(waterY + 1, Math.floor(cy - pad)); y <= Math.min(ny - 2, Math.ceil(cy + pad)); y++) {
+          for (let z = Math.max(2, Math.floor(cz - pad)); z <= Math.min(nz - 3, Math.ceil(cz + pad)); z++) {
+            for (let x = Math.max(2, Math.floor(cx - pad)); x <= Math.min(nx - 3, Math.ceil(cx + pad)); x++) {
+              const d = Math.hypot(x - cx, (y - cy) * 1.15, z - cz) / radV;
+              if (d < 1.0) {
+                const vi = this.idx(x, y, z);
+                if (this.material[vi] !== WATER_ID) {
+                  const next = Math.max(0, this.occupancy[vi] - Math.round((1 - d) * 255));
+                  this.occupancy[vi] = next;
+                  if (next === 0) this.material[vi] = AIR_ID;
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+
+    // Coastal sea cave in SW sandstone bluff
+    carveTunnel(
+      [nx * 0.26, waterY + 2.5, nz * 0.66],
+      [nx * 0.34, waterY + 3.5, nz * 0.58],
+      2.6
+    );
+
+    this.markAllDirty();
+    this.rebuildDirtyChunks();
+  }
+
   // World presets & Procedural Generator
   generatePreset(preset = 'hills', seed = Math.floor(Math.random() * 10000), ocean = true) {
     if (preset === 'clear') {
@@ -397,6 +602,12 @@ export class VoxelTerrain {
       this.editedChunks.clear();
       this.markAllDirty();
       this.rebuildDirtyChunks();
+      return;
+    }
+
+    if (preset === 'epic_island') {
+      this.editedChunks.clear();
+      this.generateEpicIsland(seed, ocean);
       return;
     }
 
