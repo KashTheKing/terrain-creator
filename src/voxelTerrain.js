@@ -15,7 +15,7 @@ const CUBE_EDGES = [
 ];
 
 export class VoxelTerrain {
-  constructor(scene, solidMaterial, waterMaterial, sizeX = 128, sizeY = 40, sizeZ = 128) {
+  constructor(scene, solidMaterial, waterMaterial, sizeX = 128, sizeY = 40, sizeZ = 128, voxelSizeXZ = VOXEL_SIZE, voxelSizeY = VOXEL_SIZE) {
     this.scene = scene;
     this.solidMaterial = solidMaterial;
     this.waterMaterial = waterMaterial;
@@ -34,14 +34,18 @@ export class VoxelTerrain {
     this.editedChunks = new Set(); // tracks manually sculpted/stamped chunks
     this.onGrassDirty = null;
 
-    this.resize(sizeX, sizeY, sizeZ, false);
+    this.voxelSizeXZ = voxelSizeXZ;
+    this.voxelSizeY = voxelSizeY;
+    this.resize(sizeX, sizeY, sizeZ, false, voxelSizeXZ, voxelSizeY);
   }
 
-  resize(sizeX, sizeY, sizeZ, generate = true) {
+  resize(sizeX, sizeY, sizeZ, generate = true, voxelSizeXZ = this.voxelSizeXZ, voxelSizeY = this.voxelSizeY) {
     this.disposeChunks();
     this.nx = sizeX;
     this.ny = sizeY;
     this.nz = sizeZ;
+    this.voxelSizeXZ = voxelSizeXZ;
+    this.voxelSizeY = voxelSizeY;
     this.total = sizeX * sizeY * sizeZ;
     this.occupancy = new Uint8Array(this.total);
     this.material = new Uint8Array(this.total);
@@ -51,8 +55,8 @@ export class VoxelTerrain {
     this.chunksX = Math.ceil(this.nx / CHUNK_SIZE);
     this.chunksZ = Math.ceil(this.nz / CHUNK_SIZE);
 
-    this.originX = -(this.nx * VOXEL_SIZE) * 0.5;
-    this.originZ = -(this.nz * VOXEL_SIZE) * 0.5;
+    this.originX = -(this.nx * this.voxelSizeXZ) * 0.5;
+    this.originZ = -(this.nz * this.voxelSizeXZ) * 0.5;
 
     this.undoStack = [];
     this.redoStack = [];
@@ -64,7 +68,7 @@ export class VoxelTerrain {
   }
 
   // Resize terrain while preserving existing sculpted voxels centered in the new grid
-  resizePreserve(newNx, newNy, newNz) {
+  resizePreserve(newNx, newNy, newNz, newVoxelXZ = this.voxelSizeXZ, newVoxelY = this.voxelSizeY) {
     const oldNx = this.nx, oldNy = this.ny, oldNz = this.nz;
     const oldOcc = this.occupancy;
     const oldMat = this.material;
@@ -75,6 +79,8 @@ export class VoxelTerrain {
     this.nx = newNx;
     this.ny = newNy;
     this.nz = newNz;
+    this.voxelSizeXZ = newVoxelXZ;
+    this.voxelSizeY = newVoxelY;
     this.total = newNx * newNy * newNz;
     this.occupancy = new Uint8Array(this.total);
     this.material = new Uint8Array(this.total);
@@ -82,8 +88,8 @@ export class VoxelTerrain {
 
     this.chunksX = Math.ceil(this.nx / CHUNK_SIZE);
     this.chunksZ = Math.ceil(this.nz / CHUNK_SIZE);
-    this.originX = -(this.nx * VOXEL_SIZE) * 0.5;
-    this.originZ = -(this.nz * VOXEL_SIZE) * 0.5;
+    this.originX = -(this.nx * this.voxelSizeXZ) * 0.5;
+    this.originZ = -(this.nz * this.voxelSizeXZ) * 0.5;
 
     const offX = Math.floor((newNx - oldNx) * 0.5);
     const offZ = Math.floor((newNz - oldNz) * 0.5);
@@ -128,6 +134,8 @@ export class VoxelTerrain {
       nx: this.nx,
       ny: this.ny,
       nz: this.nz,
+      voxelSizeXZ: this.voxelSizeXZ,
+      voxelSizeY: this.voxelSizeY,
       occupancy: new Uint8Array(this.occupancy),
       material: new Uint8Array(this.material),
       grassMap: new Uint8Array(this.grassMap),
@@ -136,7 +144,7 @@ export class VoxelTerrain {
   }
 
   deserialize(data) {
-    this.resize(data.nx, data.ny, data.nz, false);
+    this.resize(data.nx, data.ny, data.nz, false, data.voxelSizeXZ || VOXEL_SIZE, data.voxelSizeY || VOXEL_SIZE);
     this.occupancy.set(data.occupancy);
     this.material.set(data.material);
     if (data.grassMap) this.grassMap.set(data.grassMap);
@@ -170,25 +178,25 @@ export class VoxelTerrain {
 
   worldToVoxel(wx, wy, wz) {
     return [
-      (wx - this.originX) / VOXEL_SIZE,
-      wy / VOXEL_SIZE,
-      (wz - this.originZ) / VOXEL_SIZE,
+      (wx - this.originX) / this.voxelSizeXZ,
+      wy / this.voxelSizeY,
+      (wz - this.originZ) / this.voxelSizeXZ,
     ];
   }
 
   voxelToWorld(vx, vy, vz) {
     return [
-      this.originX + vx * VOXEL_SIZE,
-      vy * VOXEL_SIZE,
-      this.originZ + vz * VOXEL_SIZE,
+      this.originX + vx * this.voxelSizeXZ,
+      vy * this.voxelSizeY,
+      this.originZ + vz * this.voxelSizeXZ,
     ];
   }
 
   getWorldDimensions() {
     return {
-      width: this.nx * VOXEL_SIZE,
-      height: this.ny * VOXEL_SIZE,
-      depth: this.nz * VOXEL_SIZE,
+      width: Math.round(this.nx * this.voxelSizeXZ),
+      height: Math.round(this.ny * this.voxelSizeY),
+      depth: Math.round(this.nz * this.voxelSizeXZ),
     };
   }
 
@@ -375,15 +383,15 @@ export class VoxelTerrain {
 
   // Query highest solid surface Y in world studs at world (wx, wz)
   getSurfaceHeightAt(wx, wz) {
-    const vx = Math.round((wx - this.originX) / VOXEL_SIZE);
-    const vz = Math.round((wz - this.originZ) / VOXEL_SIZE);
+    const vx = Math.round((wx - this.originX) / this.voxelSizeXZ);
+    const vz = Math.round((wz - this.originZ) / this.voxelSizeXZ);
     const cx = Math.max(0, Math.min(this.nx - 1, vx));
     const cz = Math.max(0, Math.min(this.nz - 1, vz));
     for (let y = this.ny - 1; y >= 0; y--) {
       const i = this.idx(cx, y, cz);
       if (this.material[i] !== WATER_ID && this.occupancy[i] >= 128) {
         const frac = (this.occupancy[i] - 128) / 127;
-        return (y + 0.5 + frac * 0.5) * VOXEL_SIZE;
+        return (y + 0.5 + frac * 0.5) * this.voxelSizeY;
       }
     }
     return 0;
@@ -811,7 +819,7 @@ export class VoxelTerrain {
   // Fill or clear sea-level Roblox water
   fillWaterLevel(worldY) {
     this.pushUndo();
-    const vyMax = Math.max(1, Math.min(this.ny - 2, Math.round(worldY / VOXEL_SIZE)));
+    const vyMax = Math.max(1, Math.min(this.ny - 2, Math.round(worldY / this.voxelSizeY)));
     for (let z = 2; z < this.nz - 2; z++) {
       for (let x = 2; x < this.nx - 2; x++) {
         for (let y = 1; y <= vyMax; y++) {
@@ -858,12 +866,12 @@ export class VoxelTerrain {
     grassLength = 0.7,
     grassErase = false,
   }) {
-    const rVox = Math.max(1, radius / VOXEL_SIZE);
-    const ryVox = Math.max(1, rVox * heightScale);
+    const rVox = Math.max(1, radius / this.voxelSizeXZ);
+    const ryVox = Math.max(1, (radius * heightScale) / this.voxelSizeY);
     let [cx, cy, cz] = this.worldToVoxel(center.x, center.y, center.z);
 
     if (planeLock) {
-      cy = flattenY / VOXEL_SIZE;
+      cy = flattenY / this.voxelSizeY;
     }
 
     // Cave tool shifts slightly inward along -normal so it tunnels right into hillsides
@@ -899,7 +907,7 @@ export class VoxelTerrain {
       }
     }
 
-    const targetVy = flattenY / VOXEL_SIZE;
+    const targetVy = flattenY / this.voxelSizeY;
     const cosR = Math.cos(-rotationY);
     const sinR = Math.sin(-rotationY);
 
@@ -1102,7 +1110,7 @@ export class VoxelTerrain {
     this.pushUndo();
     const [sx, sy, sz] = this.worldToVoxel(startPt.x, startPt.y, startPt.z);
     const [ex, ey, ez] = this.worldToVoxel(endPt.x, endPt.y, endPt.z);
-    const rVox = Math.max(1.5, radius / VOXEL_SIZE);
+    const rVox = Math.max(1.5, radius / this.voxelSizeXZ);
 
     const vxLen = ex - sx;
     const vzLen = ez - sz;
@@ -1164,8 +1172,8 @@ export class VoxelTerrain {
   }) {
     this.pushUndo();
 
-    const rx = Math.max(2, (size * 0.5) / VOXEL_SIZE);
-    const ry = Math.max(2, (height * 0.5) / VOXEL_SIZE);
+    const rx = Math.max(2, (size * 0.5) / this.voxelSizeXZ);
+    const ry = Math.max(2, (height * 0.5) / this.voxelSizeY);
     const rz = rx;
 
     const [cx, cy, cz] = this.worldToVoxel(center.x, center.y, center.z);
@@ -1381,9 +1389,9 @@ export class VoxelTerrain {
             count++;
           }
           if (count === 0) continue;
-          px = this.originX + (x + px / count) * VOXEL_SIZE;
-          py = (y + py / count) * VOXEL_SIZE;
-          pz = this.originZ + (z + pz / count) * VOXEL_SIZE;
+          px = this.originX + (x + px / count) * this.voxelSizeXZ;
+          py = (y + py / count) * this.voxelSizeY;
+          pz = this.originZ + (z + pz / count) * this.voxelSizeXZ;
 
           // Pick dominant solid material among inside corners
           let bestMat = 1;
@@ -1656,7 +1664,7 @@ export class VoxelTerrain {
       x0, y0, z0, x1, y1, z1,
       sx, sy, sz,
       centerWorld: [cxW, cyW, czW],
-      sizeWorld: [sx * VOXEL_SIZE, sy * VOXEL_SIZE, sz * VOXEL_SIZE],
+      sizeWorld: [sx * this.voxelSizeXZ, sy * this.voxelSizeY, sz * this.voxelSizeXZ],
       occ, mat, grass,
       previewGeometry: geom,
     };
@@ -1692,9 +1700,9 @@ export class VoxelTerrain {
     const srcCy = (y0 + y1) * 0.5;
     const srcCz = (z0 + z1) * 0.5;
 
-    const dstCx = srcCx + offset[0] / VOXEL_SIZE;
-    const dstCy = srcCy + offset[1] / VOXEL_SIZE;
-    const dstCz = srcCz + offset[2] / VOXEL_SIZE;
+    const dstCx = srcCx + offset[0] / this.voxelSizeXZ;
+    const dstCy = srcCy + offset[1] / this.voxelSizeY;
+    const dstCz = srcCz + offset[2] / this.voxelSizeXZ;
 
     const scaleX = Math.max(0.2, scale[0]);
     const scaleY = Math.max(0.2, scale[1]);

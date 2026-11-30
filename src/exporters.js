@@ -12,16 +12,15 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// 1. Export Roblox Heightmap PNG (1 px = 4 studs, 8-bit grayscale, white = high, black = low)
+// 1. Export Roblox Heightmap PNG (1 px = 4 studs, up to 2560x2560 px for 10,240-stud worlds, smooth bilinear upscaling)
 export function exportHeightmapPNG(terrain, filename = 'roblox_heightmap.png') {
   const { nx, ny, nz } = terrain;
-  const canvas = document.createElement('canvas');
-  canvas.width = nx;
-  canvas.height = nz;
-  const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(nx, nz);
-  const data = img.data;
+  const dims = terrain.getWorldDimensions();
+  const outW = Math.min(2560, Math.max(nx, Math.round(dims.width / VOXEL_SIZE)));
+  const outH = Math.min(2560, Math.max(nz, Math.round(dims.depth / VOXEL_SIZE)));
 
+  // First extract raw float heightfield [nx x nz]
+  const rawH = new Float32Array(nx * nz);
   for (let z = 0; z < nz; z++) {
     for (let x = 0; x < nx; x++) {
       let heightVoxels = 0;
@@ -34,8 +33,36 @@ export function exportHeightmapPNG(terrain, filename = 'roblox_heightmap.png') {
           break;
         }
       }
-      const val = Math.max(0, Math.min(255, Math.round((heightVoxels / ny) * 255)));
-      const p = (z * nx + x) * 4;
+      rawH[z * nx + x] = heightVoxels / ny;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(outW, outH);
+  const data = img.data;
+
+  for (let pz = 0; pz < outH; pz++) {
+    const fz = (pz / Math.max(1, outH - 1)) * (nz - 1);
+    const z0 = Math.floor(fz);
+    const z1 = Math.min(nz - 1, z0 + 1);
+    const tz = fz - z0;
+    for (let px = 0; px < outW; px++) {
+      const fx = (px / Math.max(1, outW - 1)) * (nx - 1);
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(nx - 1, x0 + 1);
+      const tx = fx - x0;
+
+      const h00 = rawH[z0 * nx + x0];
+      const h10 = rawH[z0 * nx + x1];
+      const h01 = rawH[z1 * nx + x0];
+      const h11 = rawH[z1 * nx + x1];
+      const h = (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+
+      const val = Math.max(0, Math.min(255, Math.round(h * 255)));
+      const p = (pz * outW + px) * 4;
       data[p] = val;
       data[p + 1] = val;
       data[p + 2] = val;
@@ -52,29 +79,41 @@ export function exportHeightmapPNG(terrain, filename = 'roblox_heightmap.png') {
   });
 }
 
-// 2. Export Roblox Colormap PNG (hard-edged exact official Roblox RGB material keys)
+// 2. Export Roblox Colormap PNG (hard-edged nearest-neighbor exact official Roblox RGB material keys)
 export function exportColormapPNG(terrain, filename = 'roblox_colormap.png') {
   const { nx, ny, nz } = terrain;
-  const canvas = document.createElement('canvas');
-  canvas.width = nx;
-  canvas.height = nz;
-  const ctx = canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
-  const img = ctx.createImageData(nx, nz);
-  const data = img.data;
+  const dims = terrain.getWorldDimensions();
+  const outW = Math.min(2560, Math.max(nx, Math.round(dims.width / VOXEL_SIZE)));
+  const outH = Math.min(2560, Math.max(nz, Math.round(dims.depth / VOXEL_SIZE)));
 
+  const topMats = new Uint8Array(nx * nz);
   for (let z = 0; z < nz; z++) {
     for (let x = 0; x < nx; x++) {
-      let rgb = [255, 255, 255]; // Air = FFFFFF
       for (let y = ny - 1; y >= 0; y--) {
         const i = terrain.idx(x, y, z);
         if (terrain.occupancy[i] >= 128 && terrain.material[i] !== AIR_ID) {
-          const mat = getMaterialById(terrain.material[i]);
-          rgb = mat.rgb;
+          topMats[z * nx + x] = terrain.material[i];
           break;
         }
       }
-      const p = (z * nx + x) * 4;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const img = ctx.createImageData(outW, outH);
+  const data = img.data;
+
+  for (let pz = 0; pz < outH; pz++) {
+    const vz = Math.min(nz - 1, Math.round((pz / Math.max(1, outH - 1)) * (nz - 1)));
+    for (let px = 0; px < outW; px++) {
+      const vx = Math.min(nx - 1, Math.round((px / Math.max(1, outW - 1)) * (nx - 1)));
+      const matId = topMats[vz * nx + vx];
+      const rgb = matId === AIR_ID ? [255, 255, 255] : getMaterialById(matId).rgb;
+      const p = (pz * outW + px) * 4;
       data[p] = rgb[0];
       data[p + 1] = rgb[1];
       data[p + 2] = rgb[2];

@@ -31,10 +31,11 @@
           <label class="field-col">
             <span>Terrain Size (Roblox Studs)</span>
             <select id="sel-new-size">
-              <option value="64,32,64">Medium (256 x 128 x 256 studs)</option>
-              <option value="128,40,128" selected>Large (512 x 160 x 512 studs)</option>
-              <option value="192,48,192">Huge (768 x 192 x 768 studs)</option>
-              <option value="256,48,256">Massive (1024 x 192 x 1024 studs)</option>
+              <option value="64,32,64,4,4">Medium (256 x 128 x 256 studs)</option>
+              <option value="128,40,128,4,4">Large (512 x 160 x 512 studs)</option>
+              <option value="256,48,256,4,4">Huge (1024 x 192 x 1024 studs)</option>
+              <option value="256,56,256,16,12">Colossal (4096 x 672 x 4096 studs)</option>
+              <option value="256,60,256,40,20" selected>Open World (10240 x 1200 x 10240 studs)</option>
             </select>
           </label>
 
@@ -88,10 +89,11 @@
         <label class="inline-field" title="Resize terrain anytime while keeping your sculpted work">
           <span>Size</span>
           <select id="sel-terrain-size">
-            <option value="64,32,64">Medium (256)</option>
-            <option value="128,40,128" selected>Large (512)</option>
-            <option value="192,48,192">Huge (768)</option>
-            <option value="256,48,256">Massive (1024)</option>
+            <option value="64,32,64,4,4">Medium (256)</option>
+            <option value="128,40,128,4,4">Large (512)</option>
+            <option value="256,48,256,4,4">Huge (1024)</option>
+            <option value="256,56,256,16,12">Colossal (4096)</option>
+            <option value="256,60,256,40,20" selected>Open World (10240)</option>
           </select>
         </label>
         <button id="btn-save-project" type="button" title="Save project to browser storage">Save</button>

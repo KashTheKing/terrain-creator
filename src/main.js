@@ -817,7 +817,8 @@ window.addEventListener('pointerup', () => {
 renderer.domElement.addEventListener('wheel', (e) => {
   e.preventDefault();
   const factor = e.deltaY > 0 ? 1.1 : 0.91;
-  camState.distance = Math.max(18, Math.min(1400, camState.distance * factor));
+  const maxZoom = Math.max(1400, terrain.getWorldDimensions().width * 1.8);
+  camState.distance = Math.max(18, Math.min(maxZoom, camState.distance * factor));
   updateCameraTransform();
 }, { passive: false });
 
@@ -860,10 +861,58 @@ const projectNameLabel = document.getElementById('project-name-label');
 const selTerrainSize = document.getElementById('sel-terrain-size');
 const statusDims = document.getElementById('status-dims');
 
+function syncWorldScale() {
+  const d = terrain.getWorldDimensions();
+  const maxSpan = Math.max(d.width, d.depth);
+
+  camera.far = Math.max(4000, maxSpan * 4.0);
+  camera.updateProjectionMatrix();
+
+  // Scale fog inversely with world span so 10,240-stud worlds stay crisp with gentle horizon haze
+  const p = LIGHT_PRESETS[state.lighting] || LIGHT_PRESETS.day;
+  scene.fog.density = p.fogDensity * (512 / Math.max(512, maxSpan * 0.72));
+
+  // Scale directional sun & shadow frustum to cover the whole world
+  const sunScale = Math.max(1, maxSpan / 512);
+  sunLight.position.set(p.sunPos[0] * sunScale, p.sunPos[1] * sunScale, p.sunPos[2] * sunScale);
+  sunLight.shadow.camera.far = Math.max(1200, maxSpan * 3.5);
+  const sh = Math.max(340, maxSpan * 0.62);
+  sunLight.shadow.camera.left = -sh;
+  sunLight.shadow.camera.right = sh;
+  sunLight.shadow.camera.top = sh;
+  sunLight.shadow.camera.bottom = -sh;
+  sunLight.shadow.camera.updateProjectionMatrix();
+
+  // Scale brush, shape, and water slider ranges cleanly for giant worlds
+  const maxBrush = Math.max(96, Math.round(maxSpan * 0.08));
+  const stepBrush = Math.max(2, Math.round(terrain.voxelSizeXZ * 0.5));
+  inpBrushSize.max = String(maxBrush);
+  inpBrushSize.step = String(stepBrush);
+  if (state.brushSize < terrain.voxelSizeXZ * 2) {
+    state.brushSize = Math.round(terrain.voxelSizeXZ * 4);
+    inpBrushSize.value = String(state.brushSize);
+    outBrushSize.textContent = String(state.brushSize);
+  }
+
+  inpShapeSize.max = String(Math.max(160, Math.round(maxSpan * 0.25)));
+  inpShapeHeight.max = String(Math.max(120, Math.round(d.height * 0.9)));
+  inpWaterLevel.max = String(Math.max(120, Math.round(d.height * 0.85)));
+  inpWaterLevel.step = String(Math.max(4, Math.round(terrain.voxelSizeY)));
+  state.waterLevel = Math.round(d.height * 0.18);
+  inpWaterLevel.value = String(state.waterLevel);
+  outWaterLevel.textContent = String(state.waterLevel);
+
+  rebuildBoundsGrid(d);
+  rebuildPreviewGeometry();
+}
+
 function updateDimsDisplay() {
   const d = terrain.getWorldDimensions();
   statusDims.textContent = `${d.width} x ${d.height} x ${d.depth} studs`;
-  selTerrainSize.value = `${terrain.nx},${terrain.ny},${terrain.nz}`;
+  const val = `${terrain.nx},${terrain.ny},${terrain.nz},${terrain.voxelSizeXZ},${terrain.voxelSizeY}`;
+  if ([...selTerrainSize.options].some((o) => o.value === val)) {
+    selTerrainSize.value = val;
+  }
 }
 
 function captureThumbnail() {
@@ -940,7 +989,7 @@ async function renderRecentProjects() {
       state.projectId = full.id;
       state.projectName = full.name;
       terrain.deserialize(full);
-      rebuildBoundsGrid(terrain.getWorldDimensions());
+      syncWorldScale();
       if (full.grassEnabled !== undefined) {
         state.grassEnabled = full.grassEnabled;
         chkGrassEnabled.checked = full.grassEnabled;
@@ -974,7 +1023,10 @@ async function renderRecentProjects() {
 
 document.getElementById('btn-create-project').addEventListener('click', async () => {
   const name = document.getElementById('inp-new-name').value.trim() || 'My Roblox Terrain';
-  const [nx, ny, nz] = document.getElementById('sel-new-size').value.split(',').map(Number);
+  const parts = document.getElementById('sel-new-size').value.split(',').map(Number);
+  const [nx, ny, nz] = parts;
+  const vxz = parts[3] || 4;
+  const vy = parts[4] || 4;
   const preset = document.getElementById('sel-new-preset').value;
   const ocean = document.getElementById('chk-new-ocean').checked;
 
@@ -985,18 +1037,22 @@ document.getElementById('btn-create-project').addEventListener('click', async ()
   document.getElementById('sel-proc-biome').value = state.procBiome;
   document.getElementById('chk-proc-ocean').checked = ocean;
 
-  terrain.resize(nx, ny, nz, false);
+  terrain.resize(nx, ny, nz, false, vxz, vy);
   const seed = Math.floor(Math.random() * 9000) + 100;
   state.procSeed = seed;
   document.getElementById('inp-proc-seed').value = String(seed);
   terrain.generatePreset(preset, seed, ocean);
-  rebuildBoundsGrid(terrain.getWorldDimensions());
-  camState.distance = Math.max(200, nx * 1.9);
+  syncWorldScale();
+  const dims = terrain.getWorldDimensions();
+  camState.target.set(0, dims.height * 0.18, 0);
+  camState.distance = Math.max(220, dims.width * 0.92);
+  camState.pitch = 0.52;
+  camState.yaw = 0.72;
   updateCameraTransform();
 
   openEditorUI();
   await saveCurrentProject(true);
-  showToast(`Created "${name}" (${nx * 4} studs)`);
+  showToast(`Created "${name}" (${dims.width} x ${dims.height} x ${dims.depth} studs)`);
 });
 
 document.getElementById('btn-projects').addEventListener('click', async () => {
@@ -1297,11 +1353,17 @@ document.querySelectorAll('#lighting-group .seg-btn').forEach((btn) => {
 
 // ---------- Topbar Resize Anytime (Preserves Sculpted Terrain) ----------
 selTerrainSize.addEventListener('change', (e) => {
-  const [nx, ny, nz] = e.target.value.split(',').map(Number);
-  terrain.resizePreserve(nx, ny, nz);
-  rebuildBoundsGrid(terrain.getWorldDimensions());
+  const parts = e.target.value.split(',').map(Number);
+  const [nx, ny, nz] = parts;
+  const vxz = parts[3] || 4;
+  const vy = parts[4] || 4;
+  terrain.resizePreserve(nx, ny, nz, vxz, vy);
+  syncWorldScale();
   updateDimsDisplay();
-  showToast(`Resized to ${nx * 4} x ${ny * 4} x ${nz * 4} studs (existing terrain preserved)`);
+  const d = terrain.getWorldDimensions();
+  camState.distance = Math.max(220, d.width * 0.92);
+  updateCameraTransform();
+  showToast(`Resized to ${d.width} x ${d.height} x ${d.depth} studs (existing terrain preserved)`);
 });
 
 document.getElementById('btn-undo').addEventListener('click', () => {
@@ -1357,8 +1419,10 @@ const expPxReadout = document.getElementById('exp-px-readout');
 function openExportPanel() {
   if (!state.editorReady) return;
   const d = terrain.getWorldDimensions();
+  const pxW = Math.min(2560, Math.max(terrain.nx, Math.round(d.width / 4)));
+  const pxH = Math.min(2560, Math.max(terrain.nz, Math.round(d.depth / 4)));
   expStudsReadout.textContent = `${d.width} x ${d.height} x ${d.depth} studs`;
-  expPxReadout.textContent = `${terrain.nx} x ${terrain.nz} px (1 px = 4 studs)`;
+  expPxReadout.textContent = `${pxW} x ${pxH} px (1 px = 4 studs)`;
   if (!exportDialog.open) exportDialog.showModal();
 }
 
@@ -1475,7 +1539,8 @@ function animate() {
   const elapsed = clock.elapsedTime;
 
   if (state.editorReady && camState.keys.size > 0 && !exportDialog.open) {
-    const speed = (camState.keys.has('shift') ? 240 : 110) * dt;
+    const baseFly = Math.max(110, terrain.getWorldDimensions().width * 0.14);
+    const speed = (camState.keys.has('shift') ? baseFly * 2.4 : baseFly) * dt;
     camera.getWorldDirection(moveFwd);
     moveRight.crossVectors(moveFwd, camera.up).normalize();
     let moved = false;

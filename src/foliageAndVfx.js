@@ -204,6 +204,10 @@ export class IslandEnvironmentSystem {
     let maxPeakY = 0, peakX = 0, peakZ = 0;
 
     const { nx, ny, nz } = terrain;
+    const dims = terrain.getWorldDimensions();
+    const worldScale = Math.max(1, dims.width / 1024);
+    const treeScaleMult = Math.min(4.5, Math.pow(worldScale, 0.55));
+    const vfxScaleMult = Math.min(8.0, Math.pow(worldScale, 0.85));
     const stride = nx >= 220 ? 3 : 2;
 
     const hash = (x, z, salt) => {
@@ -243,11 +247,12 @@ export class IslandEnvironmentSystem {
         }
 
         // Approximate local slope
-        const hL = terrain.getSurfaceHeightAt(wx - 4, wz);
-        const hR = terrain.getSurfaceHeightAt(wx + 4, wz);
-        const hD = terrain.getSurfaceHeightAt(wx, wz - 4);
-        const hU = terrain.getSurfaceHeightAt(wx, wz + 4);
-        const slope = Math.hypot(hR - hL, hU - hD) / 8.0;
+        const stepS = Math.max(4, terrain.voxelSizeXZ);
+        const hL = terrain.getSurfaceHeightAt(wx - stepS, wz);
+        const hR = terrain.getSurfaceHeightAt(wx + stepS, wz);
+        const hD = terrain.getSurfaceHeightAt(wx, wz - stepS);
+        const hU = terrain.getSurfaceHeightAt(wx, wz + stepS);
+        const slope = Math.hypot(hR - hL, hU - hD) / (stepS * 2.0);
 
         const r1 = hash(x, z, 1);
         const r2 = hash(x, z, 2);
@@ -256,10 +261,10 @@ export class IslandEnvironmentSystem {
         // Forest trees & ferns on Grass (1) and LeafyGrass (2)
         if ((topMat === 1 || topMat === 2) && slope < 0.72) {
           if (treeCount < this.maxTrees && r1 > (topMat === 2 ? 0.54 : 0.72)) {
-            const jx = (r2 - 0.5) * 6.0;
-            const jz = (r3 - 0.5) * 6.0;
-            const ty = terrain.getSurfaceHeightAt(wx + jx, wz + jz) - 0.4;
-            const sc = 0.75 + r2 * 0.95;
+            const jx = (r2 - 0.5) * stepS * 1.5;
+            const jz = (r3 - 0.5) * stepS * 1.5;
+            const ty = terrain.getSurfaceHeightAt(wx + jx, wz + jz) - 0.4 * treeScaleMult;
+            const sc = (0.75 + r2 * 0.95) * treeScaleMult;
             dummy.position.set(wx + jx, ty, wz + jz);
             dummy.rotation.set((r1 - 0.5) * 0.06, r3 * Math.PI * 2, (r2 - 0.5) * 0.06);
             dummy.scale.set(sc * (0.9 + r1 * 0.25), sc, sc * (0.9 + r3 * 0.25));
@@ -272,10 +277,10 @@ export class IslandEnvironmentSystem {
             this.canopyMesh.setColorAt(treeCount, color);
             treeCount++;
           } else if (fernCount < this.maxFerns && r2 > 0.42) {
-            const jx = (r1 - 0.5) * 7.5;
-            const jz = (r3 - 0.5) * 7.5;
+            const jx = (r1 - 0.5) * stepS * 1.8;
+            const jz = (r3 - 0.5) * stepS * 1.8;
             const fy = terrain.getSurfaceHeightAt(wx + jx, wz + jz) - 0.15;
-            const sc = 0.65 + r1 * 0.85;
+            const sc = (0.65 + r1 * 0.85) * Math.min(3.0, treeScaleMult);
             dummy.position.set(wx + jx, fy, wz + jz);
             dummy.rotation.set(0, r2 * Math.PI * 2, 0);
             dummy.scale.set(sc, sc * (0.8 + r3 * 0.4), sc);
@@ -289,7 +294,7 @@ export class IslandEnvironmentSystem {
 
         // Boulders on Rock (6), Slate (7), Basalt (8), Sandstone (10), or mossy forest clearings
         if (boulderCount < this.maxBoulders && r3 > 0.93 && (topMat === 6 || topMat === 7 || topMat === 8 || topMat === 10 || topMat === 2)) {
-          const sc = 0.6 + r1 * 1.65;
+          const sc = (0.6 + r1 * 1.65) * treeScaleMult;
           dummy.position.set(wx, wy - 0.6, wz);
           dummy.rotation.set(r1 * Math.PI, r2 * Math.PI, r3 * Math.PI);
           dummy.scale.set(sc * 1.15, sc * 0.75, sc);
@@ -319,16 +324,17 @@ export class IslandEnvironmentSystem {
 
     // Setup Alpine Clouds around high snow peaks
     this.cloudData = [];
-    if (maxPeakY > 75) {
-      const count = 26;
+    this.vfxScaleMult = vfxScaleMult;
+    if (maxPeakY > dims.height * 0.42) {
+      const count = 28;
       for (let i = 0; i < count; i++) {
         const ang = (i / count) * Math.PI * 2;
-        const rad = 35 + (i % 5) * 28;
+        const rad = (45 + (i % 5) * 34) * vfxScaleMult;
         this.cloudData.push({
           baseX: peakX + Math.cos(ang) * rad,
-          baseY: maxPeakY - 14 + (i % 4) * 11,
+          baseY: maxPeakY - 12 * vfxScaleMult + (i % 4) * 14 * vfxScaleMult,
           baseZ: peakZ + Math.sin(ang) * rad,
-          scale: 0.7 + (i % 4) * 0.38,
+          scale: (0.85 + (i % 4) * 0.45) * vfxScaleMult,
           phase: i * 1.37,
         });
       }
@@ -340,28 +346,29 @@ export class IslandEnvironmentSystem {
     this.emberData = [];
     if (lavaHits > 4) {
       const vx = lavaSumX / lavaHits;
-      const vy = lavaSumY / lavaHits + 8;
+      const vy = lavaSumY / lavaHits + 10 * vfxScaleMult;
       const vz = lavaSumZ / lavaHits;
-      this.lavaLight.position.set(vx, vy + 18, vz);
-      this.lavaLight.intensity = 180;
+      this.lavaLight.position.set(vx, vy + 24 * vfxScaleMult, vz);
+      this.lavaLight.distance = 320 * vfxScaleMult;
+      this.lavaLight.intensity = 220 * vfxScaleMult;
 
       for (let i = 0; i < 30; i++) {
         this.smokeData.push({
-          originX: vx + (Math.sin(i * 4.1) * 18),
+          originX: vx + (Math.sin(i * 4.1) * 22 * vfxScaleMult),
           originY: vy,
-          originZ: vz + (Math.cos(i * 3.7) * 18),
+          originZ: vz + (Math.cos(i * 3.7) * 22 * vfxScaleMult),
           phase: i / 30,
-          speed: 0.08 + (i % 5) * 0.015,
-          scale: 0.9 + (i % 4) * 0.55,
+          speed: 0.07 + (i % 5) * 0.014,
+          scale: (1.0 + (i % 4) * 0.65) * vfxScaleMult,
         });
       }
       for (let i = 0; i < 60; i++) {
         this.emberData.push({
-          originX: vx + Math.sin(i * 11.3) * 26,
-          originY: vy - 4,
-          originZ: vz + Math.cos(i * 7.9) * 26,
+          originX: vx + Math.sin(i * 11.3) * 30 * vfxScaleMult,
+          originY: vy - 4 * vfxScaleMult,
+          originZ: vz + Math.cos(i * 7.9) * 30 * vfxScaleMult,
           phase: i / 60,
-          speed: 0.16 + (i % 7) * 0.03,
+          speed: 0.14 + (i % 7) * 0.03,
         });
       }
     } else {
@@ -379,11 +386,12 @@ export class IslandEnvironmentSystem {
     const wz = Math.sin(rad);
     const drift = Math.max(0.25, windSpeed / 12);
 
+    const vs = this.vfxScaleMult || 1;
     // Drift alpine clouds softly
     for (let i = 0; i < this.cloudData.length; i++) {
       const c = this.cloudData[i];
-      const offset = Math.sin(elapsed * 0.08 * drift + c.phase) * 22;
-      dummy.position.set(c.baseX + wx * offset, c.baseY + Math.cos(elapsed * 0.12 + c.phase) * 2.5, c.baseZ + wz * offset);
+      const offset = Math.sin(elapsed * 0.08 * drift + c.phase) * 22 * vs;
+      dummy.position.set(c.baseX + wx * offset, c.baseY + Math.cos(elapsed * 0.12 + c.phase) * 2.5 * vs, c.baseZ + wz * offset);
       dummy.rotation.set(0, c.phase * 0.5, 0);
       dummy.scale.setScalar(c.scale);
       dummy.updateMatrix();
@@ -395,12 +403,12 @@ export class IslandEnvironmentSystem {
     for (let i = 0; i < this.smokeData.length; i++) {
       const s = this.smokeData[i];
       const t = (elapsed * s.speed + s.phase) % 1.0;
-      const y = s.originY + t * 95;
-      const spread = t * 48 * drift;
+      const y = s.originY + t * 110 * vs;
+      const spread = t * 55 * drift * vs;
       dummy.position.set(
-        s.originX + wx * spread + Math.sin(elapsed * 0.7 + i) * 6 * t,
+        s.originX + wx * spread + Math.sin(elapsed * 0.7 + i) * 6 * t * vs,
         y,
-        s.originZ + wz * spread + Math.cos(elapsed * 0.6 + i) * 6 * t
+        s.originZ + wz * spread + Math.cos(elapsed * 0.6 + i) * 6 * t * vs
       );
       dummy.rotation.set(t * 2, i, t);
       const sc = s.scale * (0.6 + t * 2.4) * (1.0 - t * 0.45);
@@ -415,12 +423,12 @@ export class IslandEnvironmentSystem {
       const e = this.emberData[i];
       const t = (elapsed * e.speed + e.phase) % 1.0;
       dummy.position.set(
-        e.originX + wx * t * 32 + Math.sin(elapsed * 2.5 + i) * 4,
-        e.originY + t * 80,
-        e.originZ + wz * t * 32 + Math.cos(elapsed * 2.1 + i) * 4
+        e.originX + wx * t * 35 * vs + Math.sin(elapsed * 2.5 + i) * 4 * vs,
+        e.originY + t * 90 * vs,
+        e.originZ + wz * t * 35 * vs + Math.cos(elapsed * 2.1 + i) * 4 * vs
       );
       dummy.rotation.set(elapsed * 2, i, elapsed);
-      const sc = (1.0 - t) * 1.1;
+      const sc = (1.0 - t) * 1.15 * Math.min(3.5, vs);
       dummy.scale.setScalar(Math.max(0.05, sc));
       dummy.updateMatrix();
       this.emberMesh.setMatrixAt(i, dummy.matrix);
